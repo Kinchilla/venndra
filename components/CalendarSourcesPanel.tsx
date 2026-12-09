@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { CALENDARS_CHANGED_EVENT, readCalendarsChanged } from "../lib/calendarEvents";
+import { useSaveState } from "../hooks/useSaveState";
+import SaveIndicator from "./SaveIndicator";
 
 type Source = { id: string; externalId: string; label: string; checkAvailability: boolean; isWriteTarget: boolean };
 type CalendarAccount = {
@@ -28,6 +30,10 @@ export default function CalendarSourcesPanel() {
   // connected was being discovered. That reads as a failed connect, not a
   // slow one.
   const [refreshing, setRefreshing] = useState(false);
+  // Keyed by source, so the acknowledgement lands on the row that changed.
+  // Both toggles below used to revert silently on failure -- the switch
+  // snapped back with no word as to why, which is easy to miss entirely.
+  const save = useSaveState();
 
   const load = useCallback((sync = false) => {
     setRefreshing(true);
@@ -64,6 +70,7 @@ export default function CalendarSourcesPanel() {
   }, [load]);
 
   async function toggleCheck(sourceId: string, checkAvailability: boolean) {
+    const attempt = save.start(sourceId);
     setCalendars((prev) =>
       prev
         ? prev.map((account) => ({
@@ -88,10 +95,14 @@ export default function CalendarSourcesPanel() {
             }))
           : prev
       );
+      attempt.fail();
+      return;
     }
+    attempt.ok();
   }
 
   async function setWriteTarget(sourceId: string) {
+    const attempt = save.start(sourceId);
     const previous = calendars;
     setCalendars((prev) =>
       prev
@@ -110,7 +121,10 @@ export default function CalendarSourcesPanel() {
 
     if (!res.ok) {
       setCalendars(previous);
+      attempt.fail();
+      return;
     }
+    attempt.ok();
   }
 
   if (!calendars) return <p className="text-sm text-ink/50">Loading calendars…</p>;
@@ -163,6 +177,9 @@ export default function CalendarSourcesPanel() {
                     stored email (e.g. Microsoft accounts that return no email claim).
                   */}
                   {PROVIDER_LABEL[account.provider] ?? account.provider} · {account.accountEmail ?? account.label}
+                  {/* Inline on the existing second line rather than a line of
+                      its own, so the row's height never jumps when it shows. */}
+                  <SaveIndicator state={save.state} id={source.id} className="ml-2" />
                 </div>
               </td>
               <td className="py-2.5 px-2 text-center">

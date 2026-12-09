@@ -4,6 +4,8 @@ import { useState } from "react";
 import type { Prisma } from "@prisma/client";
 import { NOTIFICATION_TRIGGERS, type NotificationTrigger } from "../lib/notifications/triggers";
 import { isEmailEnabled } from "../lib/notifications/prefs";
+import { useSaveState } from "../hooks/useSaveState";
+import SaveIndicator from "./SaveIndicator";
 
 /**
  * One instant-save checkbox per trigger, no shared "Save" button --
@@ -20,10 +22,10 @@ import { isEmailEnabled } from "../lib/notifications/prefs";
 export default function NotificationSettingsForm({ initialPrefs }: { initialPrefs: Prisma.JsonValue | null }) {
   const initial = new Map(NOTIFICATION_TRIGGERS.map((t) => [t.id, isEmailEnabled(initialPrefs, t.id)]));
   const [enabled, setEnabled] = useState(initial);
-  const [errorFor, setErrorFor] = useState<NotificationTrigger | null>(null);
+  const save = useSaveState();
 
   async function toggle(trigger: NotificationTrigger, next: boolean) {
-    setErrorFor(null);
+    const attempt = save.start(trigger);
     setEnabled((prev) => new Map(prev).set(trigger, next));
 
     const res = await fetch("/api/me/notifications", {
@@ -34,8 +36,10 @@ export default function NotificationSettingsForm({ initialPrefs }: { initialPref
 
     if (!res.ok) {
       setEnabled((prev) => new Map(prev).set(trigger, !next));
-      setErrorFor(trigger);
+      attempt.fail();
+      return;
     }
+    attempt.ok();
   }
 
   return (
@@ -44,9 +48,13 @@ export default function NotificationSettingsForm({ initialPrefs }: { initialPref
         {NOTIFICATION_TRIGGERS.map((t) => (
           <li key={t.id} className="flex items-start justify-between gap-4 py-3">
             <div>
-              <div className="text-sm text-ink/80">{t.label}</div>
+              {/* Beside the label, not on a line of its own, so the row's
+                  height doesn't change when the indicator appears. */}
+              <div className="text-sm text-ink/80">
+                {t.label}
+                <SaveIndicator state={save.state} id={t.id} className="ml-2" />
+              </div>
               <div className="text-xs text-ink/40">{t.description}</div>
-              {errorFor === t.id && <div className="mt-1 text-xs text-red-600">Couldn't save — try again.</div>}
             </div>
             <input
               type="checkbox"

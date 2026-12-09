@@ -3,10 +3,12 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useClientValue } from "../hooks/useClientValue";
+import { useSaveState } from "../hooks/useSaveState";
 import { buttonClass } from "../lib/buttonStyles";
 import { displayName } from "../lib/displayName";
 import Avatar from "./Avatar";
 import PhoneField from "./PhoneField";
+import SaveIndicator from "./SaveIndicator";
 
 export default function ProfileForm({
   initialName,
@@ -30,8 +32,7 @@ export default function ProfileForm({
   const router = useRouter();
   const [name, setName] = useState(initialName);
   const [timezone, setTimezone] = useState(initialTimezone);
-  const [submitting, setSubmitting] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const save = useSaveState();
 
   // Modern browsers expose the full IANA timezone database via Intl -- no
   // need to hand-maintain a list. Computed via useClientValue (client-only,
@@ -61,8 +62,7 @@ export default function ProfileForm({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setSubmitting(true);
-    setSaved(false);
+    const attempt = save.start();
 
     const res = await fetch("/api/me", {
       method: "PATCH",
@@ -70,11 +70,12 @@ export default function ProfileForm({
       body: JSON.stringify({ name, timezone }),
     });
 
-    setSubmitting(false);
-    if (res.ok) {
-      setSaved(true);
-      router.refresh();
+    if (!res.ok) {
+      attempt.fail();
+      return;
     }
+    attempt.ok();
+    router.refresh();
   }
 
   return (
@@ -142,12 +143,12 @@ export default function ProfileForm({
       <div className="mt-5 flex items-center gap-3">
         <button
           type="submit"
-          disabled={submitting}
+          disabled={save.saving}
           className={buttonClass({ variant: "primary", size: "lg" })}
         >
-          {submitting ? "Saving…" : "Save"}
+          {save.saving ? "Saving…" : "Save"}
         </button>
-        {saved && <span className="text-sm text-teal">Saved</span>}
+        <SaveIndicator state={save.state} />
       </div>
     </form>
   );

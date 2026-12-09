@@ -4,6 +4,8 @@ import { useState } from "react";
 import FiltersBuilder from "./FiltersBuilder";
 import type { WeeklyHours } from "../lib/searchWindow";
 import { buttonClass } from "../lib/buttonStyles";
+import { useSaveState } from "../hooks/useSaveState";
+import SaveIndicator from "./SaveIndicator";
 
 export default function DefaultSearchTimesForm({ initialFilters }: { initialFilters: WeeklyHours | null }) {
   const [filters, setFilters] = useState<WeeklyHours>(initialFilters ?? {});
@@ -11,25 +13,23 @@ export default function DefaultSearchTimesForm({ initialFilters }: { initialFilt
   // "Reset" needs to force FiltersBuilder back to its own hardcoded
   // default, not just clear our own `filters` state.
   const [version, setVersion] = useState(0);
-  const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState<"idle" | "saved" | "error">("idle");
+  const save = useSaveState();
 
-  async function save(value: WeeklyHours | null) {
-    setSaving(true);
-    setStatus("idle");
+  async function persist(value: WeeklyHours | null) {
+    const attempt = save.start();
     const res = await fetch("/api/me", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ defaultSearchFilters: value }),
     });
-    setSaving(false);
-    setStatus(res.ok ? "saved" : "error");
+    if (res.ok) attempt.ok();
+    else attempt.fail();
   }
 
   function handleReset() {
     setFilters({});
     setVersion((v) => v + 1);
-    save(null);
+    persist(null);
   }
 
   return (
@@ -38,22 +38,21 @@ export default function DefaultSearchTimesForm({ initialFilters }: { initialFilt
       <div className="mt-3 flex items-center gap-3">
         <button
           type="button"
-          onClick={() => save(filters)}
-          disabled={saving}
+          onClick={() => persist(filters)}
+          disabled={save.saving}
           className={buttonClass({ variant: "primary", size: "sm" })}
         >
-          {saving ? "Saving…" : "Save default"}
+          {save.saving ? "Saving…" : "Save default"}
         </button>
         <button
           type="button"
           onClick={handleReset}
-          disabled={saving}
+          disabled={save.saving}
           className="text-xs text-ink/50 hover:text-ink disabled:opacity-50"
         >
           Reset to app default
         </button>
-        {status === "saved" && <span className="text-xs text-teal">Saved</span>}
-        {status === "error" && <span className="text-xs text-red-600">Couldn't save — try again.</span>}
+        <SaveIndicator state={save.state} />
       </div>
     </div>
   );

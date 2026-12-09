@@ -4,7 +4,9 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { signOut } from "next-auth/react";
 import { usePendingAction } from "../hooks/usePendingAction";
+import { useSaveState } from "../hooks/useSaveState";
 import Button from "./Button";
+import SaveIndicator from "./SaveIndicator";
 
 /**
  * The two ways out, as the last section of /settings.
@@ -47,13 +49,18 @@ export default function AccountManagement({
   // word ("Unpausing…") for a frame on the way out. The label describes the
   // action, so it reads from the action.
   const [pausingTo, setPausingTo] = useState(false);
+  // Delete's error only. Pause reports through pauseSave beside its own
+  // button, like every other reversible setting on /settings (#52); delete
+  // keeps the banner because there's no row left to put "Saved" in after it.
   const [error, setError] = useState<string | null>(null);
+  const pauseSave = useSaveState();
 
   async function togglePause() {
     const next = !paused;
     setPausingTo(next);
     begin("pause");
     setError(null);
+    const attempt = pauseSave.start();
 
     const res = await fetch("/api/me/pause", {
       method: "POST",
@@ -63,7 +70,7 @@ export default function AccountManagement({
 
     if (!res.ok) {
       release();
-      setError(next ? "Couldn't pause your account. Try again." : "Couldn't unpause your account. Try again.");
+      attempt.fail(next ? "Couldn't pause your account. Try again." : "Couldn't unpause your account. Try again.");
       return;
     }
 
@@ -78,8 +85,12 @@ export default function AccountManagement({
     // heading and its description change at the same instant the button comes
     // back. Flipping it beforehand would rewrite the row to its new state
     // while the old one was still being saved.
+    //
+    // "Saved" rides in the same transition, so it appears with the new
+    // heading rather than ahead of it.
     commit(() => {
       setPaused(next);
+      attempt.ok();
       router.refresh();
     });
   }
@@ -167,15 +178,20 @@ export default function AccountManagement({
                 : "Nobody will be able to add you to new events. Events you're already on carry on as normal; if you want out of one of those, leave it yourself."}
             </p>
           </div>
-          <Button variant="edit" onClick={togglePause} disabled={busy} className="shrink-0">
-            {pending === "pause"
-              ? pausingTo
-                ? "Pausing…"
-                : "Unpausing…"
-              : paused
-                ? "Unpause my account"
-                : "Pause my account"}
-          </Button>
+          {/* Indicator on the button's left, so the button keeps its right
+              edge aligned with Delete's below whatever the indicator says. */}
+          <div className="flex shrink-0 items-center gap-3">
+            <SaveIndicator state={pauseSave.state} />
+            <Button variant="edit" onClick={togglePause} disabled={busy}>
+              {pending === "pause"
+                ? pausingTo
+                  ? "Pausing…"
+                  : "Unpausing…"
+                : paused
+                  ? "Unpause my account"
+                  : "Pause my account"}
+            </Button>
+          </div>
         </li>
 
         <li className="flex flex-col items-start gap-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">

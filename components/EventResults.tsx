@@ -3,12 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useClientValue } from "../hooks/useClientValue";
+import { useSaveState, type SaveState } from "../hooks/useSaveState";
 import { useTimeFormat } from "../hooks/useTimeFormat";
 import { formatDate, formatTime, type TimeFormat } from "../lib/timeFormat";
 import { buttonClass } from "../lib/buttonStyles";
 import { displayName } from "../lib/displayName";
 import { apiErrorMessage, fetchJson } from "../lib/apiError";
 import type { ParticipantAvailability } from "../lib/availabilitySlots";
+import SaveIndicator from "./SaveIndicator";
 
 // ParticipantAvailability is imported, not redeclared (#30). The availability
 // route hands `participants` through untouched -- no toISOString, no reshaping
@@ -78,7 +80,8 @@ export default function EventResults({
   const [data, setData] = useState<{ slots: Slot[]; minAttendees: number | null; totalParticipants: number } | null>(null);
   const [tally, setTally] = useState<Map<string, TallyEntry>>(new Map());
   const [voteState, setVoteState] = useState<{ voteTopX: number; canVote: boolean; myVotes: string[] } | null>(null);
-  const [voteError, setVoteError] = useState<string | null>(null);
+  // Keyed by slot, so "Saved" (or the error) shows in the row that was voted in.
+  const voteSave = useSaveState();
   const [loading, setLoading] = useState(true);
   const [expandedStart, setExpandedStart] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -161,10 +164,10 @@ export default function EventResults({
   // rather than from one consolidated picker.
   async function handleToggleVote(slot: Slot) {
     if (!voteState) return;
-    setVoteError(null);
 
     const alreadyVoted = voteState.myVotes.includes(slot.start);
     if (!alreadyVoted && voteState.myVotes.length >= voteState.voteTopX) return; // at the limit, ignore
+    const attempt = voteSave.start(slot.start);
 
     const nextVotes = alreadyVoted
       ? voteState.myVotes.filter((s) => s !== slot.start)
@@ -180,9 +183,10 @@ export default function EventResults({
 
     if (!res.ok) {
       setVoteState(voteState); // revert
-      setVoteError(await apiErrorMessage(res, "Couldn't save that vote."));
+      attempt.fail(await apiErrorMessage(res, "Couldn't save that vote."));
       return;
     }
+    attempt.ok();
     refreshVotes(); // tally changed too, not just my own picks
   }
 
@@ -398,7 +402,7 @@ export default function EventResults({
             tally={tally}
             votingEnabled={votingEnabled}
             voteState={voteState}
-            voteError={voteError}
+            voteSave={voteSave.state}
             onToggleVote={handleToggleVote}
             expandedStart={expandedStart}
             onToggle={toggleExpanded}
@@ -436,7 +440,7 @@ function SlotGroup({
   tally,
   votingEnabled,
   voteState,
-  voteError,
+  voteSave,
   onToggleVote,
   expandedStart,
   onToggle,
@@ -453,7 +457,7 @@ function SlotGroup({
   tally: Map<string, TallyEntry>;
   votingEnabled: boolean;
   voteState: { voteTopX: number; canVote: boolean; myVotes: string[] } | null;
-  voteError: string | null;
+  voteSave: SaveState;
   onToggleVote: (slot: Slot) => void;
   expandedStart: string | null;
   onToggle: (start: string) => void;
@@ -480,7 +484,7 @@ function SlotGroup({
             votes={tally.get(slot.start) ?? null}
             votingEnabled={votingEnabled}
             voteState={voteState}
-            voteError={expandedStart === slot.start ? voteError : null}
+            voteSave={voteSave}
             onToggleVote={() => onToggleVote(slot)}
             isOpen={expandedStart === slot.start}
             onToggle={() => onToggle(slot.start)}
@@ -564,7 +568,7 @@ function SlotRow({
   votes,
   votingEnabled,
   voteState,
-  voteError,
+  voteSave,
   onToggleVote,
   isOpen,
   onToggle,
@@ -580,7 +584,7 @@ function SlotRow({
   votes: TallyEntry | null;
   votingEnabled: boolean;
   voteState: { voteTopX: number; canVote: boolean; myVotes: string[] } | null;
-  voteError: string | null;
+  voteSave: SaveState;
   onToggleVote: () => void;
   isOpen: boolean;
   onToggle: () => void;
@@ -653,7 +657,6 @@ function SlotRow({
             </ul>
 
             {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
-            {voteError && <p className="mt-3 text-sm text-red-600">{voteError}</p>}
 
             <div className="mt-3.5 flex flex-wrap items-center gap-2">
               {votingEnabled && voteState?.canVote && (
@@ -679,6 +682,8 @@ function SlotRow({
               ) : (
                 !votingEnabled && <p className="text-sm text-ink/50">Only the organizer can lock in a time.</p>
               )}
+              {/* Last in the row so its appearing never nudges the buttons. */}
+              {votingEnabled && <SaveIndicator state={voteSave} id={slot.start} />}
             </div>
           </div>
         </div>
