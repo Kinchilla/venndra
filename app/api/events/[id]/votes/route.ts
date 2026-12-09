@@ -45,17 +45,22 @@ export async function GET(_req: NextRequest, props: { params: Promise<{ id: stri
     bySlot.get(key)!.push({ email: v.participant.email, rank: v.rank });
   }
 
+  const ranked = event.votingMode === "RANKED";
   const tally = [...bySlot.entries()].map(([slotStart, voters]) => ({
     slotStart,
     voteCount: voters.length,
-    // Borda-count-style: a rank-1 pick is worth voteTopX points, rank-2
-    // worth voteTopX-1, ... down to 1 point for the lowest rank.
-    score: voters.reduce((sum, v) => sum + (voteTopX + 1 - v.rank), 0),
+    // RANKED is Borda-count-style: a rank-1 pick is worth voteTopX points,
+    // rank-2 worth voteTopX-1, ... down to 1 point for the lowest rank.
+    // UNRANKED is approval-style: every pick is worth 1, so score is just
+    // the vote count. Computed here rather than client-side so "most votes"
+    // sorting has one definition of score regardless of mode (#55).
+    score: ranked ? voters.reduce((sum, v) => sum + (voteTopX + 1 - v.rank), 0) : voters.length,
     voters: voters.sort((a, b) => a.rank - b.rank),
   }));
 
   return NextResponse.json({
     votingEnabled: event.votingEnabled,
+    votingMode: event.votingMode,
     voteTopX: event.voteTopX,
     canVote: myParticipant?.status === "CONNECTED",
     myVotes: myVotes.map((v) => ({ slotStart: v.slotStart.toISOString(), rank: v.rank })),
@@ -64,7 +69,8 @@ export async function GET(_req: NextRequest, props: { params: Promise<{ id: stri
 }
 
 const ballotSchema = z.object({
-  // ordered: index 0 is the 1st choice, index 1 the 2nd, etc.
+  // ordered: index 0 is the 1st choice, index 1 the 2nd, etc. Unranked
+  // events send the same shape; the order is stored but never scored.
   picks: z.array(z.string().datetime()).max(10),
 });
 
@@ -88,7 +94,7 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
 
   const maxPicks = event.voteTopX ?? 10;
   if (parsed.data.picks.length > maxPicks) {
-    return NextResponse.json({ error: `You can only rank up to ${maxPicks} slots` }, { status: 400 });
+    return NextResponse.json({ error: `You can only vote for up to ${maxPicks} slots` }, { status: 400 });
   }
   if (new Set(parsed.data.picks).size !== parsed.data.picks.length) {
     return NextResponse.json({ error: "Each slot can only appear once in your ballot" }, { status: 400 });

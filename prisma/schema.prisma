@@ -277,7 +277,19 @@ model Event {
   // votes to exist, this is purely an extra signal shown alongside
   // availability, not a gate on the process.
   votingEnabled Boolean @default(false)
-  voteTopX      Int? // how many ranked picks each participant gets; only meaningful when votingEnabled
+  voteTopX      Int? // how many picks each participant gets; only meaningful when votingEnabled
+  // How picks are scored (#55). RANKED is Borda-style -- a 1st choice is
+  // worth voteTopX points down to 1 for the last. UNRANKED is approval-style
+  // -- every pick is worth 1, so the score is simply a vote count. Picks are
+  // still stored with a rank in both modes (EventVote's unique constraints
+  // need one, and it's harmless), but UNRANKED never reads it.
+  //
+  // Set at creation and never changed afterwards: no route edits voting
+  // settings on an existing event. That's deliberate -- flipping a live event
+  // would reinterpret ballots cast under the other rules (a 4th-of-5 pick
+  // silently promoted to a full vote). If editing is ever added, lock this
+  // once the first vote exists.
+  votingMode    VotingMode @default(RANKED)
 
   status EventStatus @default(SEARCHING)
 
@@ -313,6 +325,11 @@ model Event {
   createdAt DateTime @default(now())
 
   @@index([creatorId])
+}
+
+enum VotingMode {
+  RANKED
+  UNRANKED
 }
 
 enum EventStatus {

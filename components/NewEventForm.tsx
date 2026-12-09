@@ -197,6 +197,7 @@ export default function NewEventForm({ initialDefaultFilters }: { initialDefault
     if (typeof draft.minAttendees === "number") minAttendeesField.setValue(draft.minAttendees);
     if (typeof draft.votingEnabled === "boolean") setVotingEnabled(draft.votingEnabled);
     if (typeof draft.voteTopX === "number") voteTopXField.setValue(draft.voteTopX);
+    if (draft.votingMode === "RANKED" || draft.votingMode === "UNRANKED") setVotingMode(draft.votingMode);
     if (Array.isArray(draft.emails)) {
       setEmails(draft.emails);
       // Read the recorded flag rather than assuming true. Assuming meant an
@@ -222,6 +223,7 @@ export default function NewEventForm({ initialDefaultFilters }: { initialDefault
   const minAttendeesField = useNumberField(1, 1);
   const [votingEnabled, setVotingEnabled] = useState(false);
   const voteTopXField = useNumberField(3, 1);
+  const [votingMode, setVotingMode] = useState<"RANKED" | "UNRANKED">("RANKED");
 
   const [submitting, setSubmitting] = useState(false);
   const [pickerHasPendingText, setPickerHasPendingText] = useState(false);
@@ -326,6 +328,7 @@ export default function NewEventForm({ initialDefaultFilters }: { initialDefault
         if (event.minAttendees != null) minAttendeesField.setValue(event.minAttendees);
         setVotingEnabled(event.votingEnabled);
         if (event.voteTopX != null) voteTopXField.setValue(event.voteTopX);
+        if (event.votingMode) setVotingMode(event.votingMode);
         setEmails(event.participants.map((p: any) => p.email));
       })
       .finally(() => setPrefillLoading(false));
@@ -397,6 +400,7 @@ export default function NewEventForm({ initialDefaultFilters }: { initialDefault
       minAttendees: minAttendeesField.numericValue,
       votingEnabled,
       voteTopX: voteTopXField.numericValue,
+      votingMode,
       emails,
       // Distinguishes "the organiser isn't in this list because they took
       // themselves out" from "...because the session hadn't loaded yet when
@@ -421,6 +425,7 @@ export default function NewEventForm({ initialDefaultFilters }: { initialDefault
     minAttendeesField.numericValue,
     votingEnabled,
     voteTopXField.numericValue,
+    votingMode,
     emails,
   ]);
 
@@ -518,6 +523,7 @@ export default function NewEventForm({ initialDefaultFilters }: { initialDefault
         minAttendees: useThreshold ? minAttendeesField.numericValue : undefined,
         votingEnabled,
         voteTopX: votingEnabled ? voteTopXField.numericValue : undefined,
+        votingMode: votingEnabled ? votingMode : undefined,
         emails,
       }),
     });
@@ -841,7 +847,7 @@ export default function NewEventForm({ initialDefaultFilters }: { initialDefault
               {/* pl matches the switch's 44px width plus the 8px gap, so this
                   nested row still lines up under the label text above it. */}
               <label className="mt-2 flex items-center gap-2 pl-[52px] text-sm">
-                <span className="text-ink/70">Participants vote for top</span>
+                <span className="text-ink/70">Each person picks up to</span>
                 <input
                   type="number"
                   min={1}
@@ -853,6 +859,30 @@ export default function NewEventForm({ initialDefaultFilters }: { initialDefault
                 />
                 <span className="text-ink/70">times</span>
               </label>
+              {/* Same 52px indent as the row above. A segmented pill rather
+                  than a second Toggle: both options are real choices, not
+                  "on" and "off" (#55). */}
+              <div className="mt-2 pl-[52px] text-sm">
+                <div className="flex w-fit rounded-full border border-line p-0.5 text-xs" role="radiogroup" aria-label="How votes are counted">
+                  {(["RANKED", "UNRANKED"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="radio"
+                      aria-checked={votingMode === mode}
+                      onClick={() => setVotingMode(mode)}
+                      className={`rounded-full px-3 py-1 ${votingMode === mode ? "bg-teal text-white" : "text-ink/60"}`}
+                    >
+                      {mode === "RANKED" ? "Ranked" : "Unranked"}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-1.5 text-xs text-ink/50">
+                  {votingMode === "RANKED"
+                    ? "People put their picks in order — a 1st choice counts for more than a 3rd."
+                    : "Every pick counts the same — times are sorted by how many votes they get."}
+                </p>
+              </div>
             </div>
           </div>
         </div>

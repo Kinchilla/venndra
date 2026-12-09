@@ -11,6 +11,9 @@ import { displayName } from "../lib/displayName";
 import { apiErrorMessage, fetchJson } from "../lib/apiError";
 import type { ParticipantAvailability } from "../lib/availabilitySlots";
 import SaveIndicator from "./SaveIndicator";
+import Caret from "./Caret";
+import RankMenu from "./RankMenu";
+import { ordinal } from "../lib/ordinal";
 
 // ParticipantAvailability is imported, not redeclared (#30). The availability
 // route hands `participants` through untouched -- no toISOString, no reshaping
@@ -44,6 +47,20 @@ type Slot = {
 };
 type SortMode = "headcount" | "time" | "votes";
 type TallyEntry = { voteCount: number; score: number; voters: { email: string; rank: number }[] };
+type VotingMode = "RANKED" | "UNRANKED";
+/** myVotes is the signed-in person's ballot in rank order: index 0 is their 1st choice. */
+type VoteState = { voteTopX: number; canVote: boolean; myVotes: string[] };
+
+/**
+ * The aggregate label, shared by the collapsed chip and the "most votes"
+ * group headings. Ranked events show Borda points; unranked ones show a plain
+ * count, because there a point IS a vote and calling it anything else would
+ * imply a weighting that doesn't exist (#55).
+ */
+function scoreLabel(score: number, mode: VotingMode): string {
+  if (mode === "UNRANKED") return `${score} ${score === 1 ? "vote" : "votes"}`;
+  return `${score} ${score === 1 ? "pt" : "pts"}`;
+}
 
 // TimeFormat, formatTime, formatDate and the storage key moved to
 // lib/timeFormat under #30. They were declared here, which is exactly why
@@ -57,6 +74,7 @@ export default function EventResults({
   confirmedStart,
   confirmedEnd,
   votingEnabled,
+  votingMode,
   writeCalendarProvider,
   organizerName,
   writeError,
@@ -67,6 +85,7 @@ export default function EventResults({
   confirmedStart: string | null;
   confirmedEnd: string | null;
   votingEnabled: boolean;
+  votingMode: VotingMode;
   writeCalendarProvider: string | null;
   organizerName: string;
   writeError: string | null;
@@ -79,7 +98,7 @@ export default function EventResults({
   const [timeFormat, changeTimeFormat] = useTimeFormat();
   const [data, setData] = useState<{ slots: Slot[]; minAttendees: number | null; totalParticipants: number } | null>(null);
   const [tally, setTally] = useState<Map<string, TallyEntry>>(new Map());
-  const [voteState, setVoteState] = useState<{ voteTopX: number; canVote: boolean; myVotes: string[] } | null>(null);
+  const [voteState, setVoteState] = useState<VoteState | null>(null);
   // Keyed by slot, so "Saved" (or the error) shows in the row that was voted in.
   const voteSave = useSaveState();
   const [loading, setLoading] = useState(true);
@@ -158,21 +177,16 @@ export default function EventResults({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eventId, status, votingEnabled]);
 
-  // Adds/removes this slot from the signed-in person's ballot and saves
-  // immediately -- there's no separate "review and save" step since voting
-  // now happens one slot at a time, spread across each slot's own row,
-  // rather than from one consolidated picker.
-  async function handleToggleVote(slot: Slot) {
+  // Every ballot change -- vote, un-vote, re-rank -- goes through here. The
+  // PUT replaces the whole ballot and derives rank from array position
+  // server-side, so the client only ever has to produce the new ordered list.
+  // Saves immediately; there's no separate "review and save" step since
+  // voting happens one slot at a time, spread across each slot's own row.
+  // `rowKey` is the slot whose row shows the "Saved" acknowledgement.
+  async function saveBallot(nextVotes: string[], rowKey: string, failMessage: string) {
     if (!voteState) return;
-
-    const alreadyVoted = voteState.myVotes.includes(slot.start);
-    if (!alreadyVoted && voteState.myVotes.length >= voteState.voteTopX) return; // at the limit, ignore
-    const attempt = voteSave.start(slot.start);
-
-    const nextVotes = alreadyVoted
-      ? voteState.myVotes.filter((s) => s !== slot.start)
-      : [...voteState.myVotes, slot.start];
-
+    const previous = voteState;
+    const attempt = voteSave.start(rowKey);
     setVoteState({ ...voteState, myVotes: nextVotes }); // optimistic
 
     const res = await fetch(`/api/events/${eventId}/votes`, {
@@ -182,12 +196,38 @@ export default function EventResults({
     });
 
     if (!res.ok) {
-      setVoteState(voteState); // revert
-      attempt.fail(await apiErrorMessage(res, "Couldn't save that vote."));
+      setVoteState(previous); // revert
+      attempt.fail(await apiErrorMessage(res, failMessage));
       return;
     }
     attempt.ok();
     refreshVotes(); // tally changed too, not just my own picks
+  }
+
+  // Adds this slot to the end of the ballot, or removes it.
+  function handleToggleVote(slot: Slot) {
+    if (!voteState) return;
+    const alreadyVoted = voteState.myVotes.includes(slot.start);
+    if (!alreadyVoted && voteState.myVotes.length >= voteState.voteTopX) return; // at the limit, ignore
+    const nextVotes = alreadyVoted ? voteState.myVotes.filter((s) => s !== slot.start) : [...voteState.myVotes, slot.start];
+    saveBallot(nextVotes, slot.start, "Couldn't save that vote.");
+  }
+
+  // Moves an already-voted slot to a new position (0-based), or removes it
+  // when `toIndex` is null (#54). Everything between the old and new
+  // positions shifts by one, which is exactly what the server will store --
+  // the dropdown only ever offers ranks 1..N for N picks, so there are no
+  // gaps to represent and what's shown is never a lie the next load corrects.
+  function handleSetRank(slot: Slot, toIndex: number | null) {
+    if (!voteState) return;
+    const without = voteState.myVotes.filter((s) => s !== slot.start);
+    if (toIndex === null) {
+      saveBallot(without, slot.start, "Couldn't remove that vote.");
+      return;
+    }
+    if (voteState.myVotes.indexOf(slot.start) === toIndex) return;
+    const nextVotes = [...without.slice(0, toIndex), slot.start, ...without.slice(toIndex)];
+    saveBallot(nextVotes, slot.start, "Couldn't change that ranking.");
   }
 
   // All three sort modes are computed client-side now, rather than
@@ -229,13 +269,13 @@ export default function EventResults({
         sortMode === "time"
           ? formatDate(slot.start)
           : sortMode === "votes"
-            ? `${scoreOf(slot)} ${scoreOf(slot) === 1 ? "pt" : "pts"}`
+            ? scoreLabel(scoreOf(slot), votingMode)
             : `${slot.availableCount}/${data?.totalParticipants ?? 0} free`;
       if (!map.has(key)) map.set(key, []);
       map.get(key)!.push(slot);
     }
     return map;
-  }, [data, sortMode, tally]);
+  }, [data, sortMode, tally, votingMode]);
 
   function toggleExpanded(slotStart: string) {
     setError(null);
@@ -401,9 +441,11 @@ export default function EventResults({
             showDateOnTile={sortMode !== "time"}
             tally={tally}
             votingEnabled={votingEnabled}
+            votingMode={votingMode}
             voteState={voteState}
             voteSave={voteSave.state}
             onToggleVote={handleToggleVote}
+            onSetRank={handleSetRank}
             expandedStart={expandedStart}
             onToggle={toggleExpanded}
             isCreator={isCreator}
@@ -439,9 +481,11 @@ function SlotGroup({
   showDateOnTile,
   tally,
   votingEnabled,
+  votingMode,
   voteState,
   voteSave,
   onToggleVote,
+  onSetRank,
   expandedStart,
   onToggle,
   isCreator,
@@ -456,9 +500,11 @@ function SlotGroup({
   showDateOnTile: boolean;
   tally: Map<string, TallyEntry>;
   votingEnabled: boolean;
-  voteState: { voteTopX: number; canVote: boolean; myVotes: string[] } | null;
+  votingMode: VotingMode;
+  voteState: VoteState | null;
   voteSave: SaveState;
   onToggleVote: (slot: Slot) => void;
+  onSetRank: (slot: Slot, toIndex: number | null) => void;
   expandedStart: string | null;
   onToggle: (start: string) => void;
   isCreator: boolean;
@@ -483,9 +529,11 @@ function SlotGroup({
             showDate={showDateOnTile}
             votes={tally.get(slot.start) ?? null}
             votingEnabled={votingEnabled}
+            votingMode={votingMode}
             voteState={voteState}
             voteSave={voteSave}
             onToggleVote={() => onToggleVote(slot)}
+            onSetRank={(toIndex) => onSetRank(slot, toIndex)}
             isOpen={expandedStart === slot.start}
             onToggle={() => onToggle(slot.start)}
             isCreator={isCreator}
@@ -526,27 +574,6 @@ function SlotGroup({
   );
 }
 
-/**
- * The disclosure caret, shared by the slot chips and the expand/collapse
- * controls under each group so every "there's more below" affordance in this
- * view is literally the same mark. Points down by default and flips up when
- * `up` is set; inherits colour from its parent, so it picks up the button's
- * hover state for free.
- */
-function Caret({ up = false, className = "" }: { up?: boolean; className?: string }) {
-  return (
-    <svg
-      width="12"
-      height="12"
-      viewBox="0 0 12 12"
-      className={`transition-transform ${up ? "rotate-180" : ""} ${className}`}
-      aria-hidden="true"
-    >
-      <path d="M2 4l4 4 4-4" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
 /** Red -> green gradient by fraction available, using muted tones that fit the rest of the palette. */
 function gradientColors(ratio: number): { border: string; bg: string } {
   const clamped = Math.max(0, Math.min(1, ratio));
@@ -567,9 +594,11 @@ function SlotRow({
   showDate,
   votes,
   votingEnabled,
+  votingMode,
   voteState,
   voteSave,
   onToggleVote,
+  onSetRank,
   isOpen,
   onToggle,
   isCreator,
@@ -583,9 +612,11 @@ function SlotRow({
   showDate: boolean;
   votes: TallyEntry | null;
   votingEnabled: boolean;
-  voteState: { voteTopX: number; canVote: boolean; myVotes: string[] } | null;
+  votingMode: VotingMode;
+  voteState: VoteState | null;
   voteSave: SaveState;
   onToggleVote: () => void;
+  onSetRank: (toIndex: number | null) => void;
   isOpen: boolean;
   onToggle: () => void;
   isCreator: boolean;
@@ -599,6 +630,8 @@ function SlotRow({
   const myRankIndex = voteState?.myVotes.indexOf(slot.start) ?? -1;
   const isVoted = myRankIndex !== -1;
   const atVoteLimit = !!voteState && !isVoted && voteState.myVotes.length >= voteState.voteTopX;
+  const ranked = votingMode === "RANKED";
+  const myVoteLabel = ranked ? `Your ${ordinal(myRankIndex + 1)} choice` : "You voted for this";
 
   return (
     <div className="overflow-hidden rounded-xl border" style={{ borderColor: border }}>
@@ -614,12 +647,23 @@ function SlotRow({
           </span>
         </span>
         <span className="shrink-0 flex items-center gap-2">
+          {/* Your own vote, visible without expanding (#56). A filled teal
+              pill, deliberately unlike the plain amber aggregate beside it,
+              so the two vote-ish numbers can't be read as the same kind of
+              thing. Nothing at all when you haven't voted here -- most
+              slots, for most people. */}
+          {votingEnabled && isVoted && (
+            <span className="rounded-full bg-teal px-1.5 py-0.5 text-[10px] font-bold text-white" title={myVoteLabel}>
+              <span aria-hidden="true">{ranked ? `Your #${myRankIndex + 1}` : "✓ Voted"}</span>
+              <span className="sr-only">{myVoteLabel}</span>
+            </span>
+          )}
           {votes && (
             <span
               className="text-xs font-medium text-amber"
               title={`${votes.voteCount} ${votes.voteCount === 1 ? "person" : "people"} voted for this`}
             >
-              🗳️ {votes.score} {votes.score === 1 ? "pt" : "pts"}
+              🗳️ {scoreLabel(votes.score, votingMode)}
             </span>
           )}
           <span className="text-xs font-medium" style={{ color: border }}>
@@ -644,9 +688,11 @@ function SlotRow({
                     {theirVote && (
                       <span
                         className="rounded-full bg-amber/15 px-1.5 py-0.5 text-[10px] font-bold text-amber"
-                        title={`Ranked this their #${theirVote.rank} choice`}
+                        title={ranked ? `Ranked this their ${ordinal(theirVote.rank)} choice` : "Voted for this"}
                       >
-                        🗳️ #{theirVote.rank}
+                        {/* Unranked ballots still store an order, but it
+                            carries no meaning, so it isn't shown. */}
+                        🗳️{ranked && <> #{theirVote.rank}</>}
                       </span>
                     )}
                     {p.status === "unknown" && <span className="text-xs text-ink/30">(hasn't connected a calendar)</span>}
@@ -659,7 +705,16 @@ function SlotRow({
             {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
 
             <div className="mt-3.5 flex flex-wrap items-center gap-2">
-              {votingEnabled && voteState?.canVote && (
+              {/* Ranked + already voted: the button becomes a rank picker
+                  (#54), so moving a 3rd choice to 1st is one change rather
+                  than un-voting and re-voting everything in a new order.
+                  A menu rather than drag-to-reorder: it works the same on
+                  touch, and fits inside the accordion. See RankMenu for why
+                  it isn't a native select. */}
+              {votingEnabled && voteState?.canVote && ranked && isVoted && (
+                <RankMenu currentIndex={myRankIndex} count={voteState.myVotes.length} onSelect={onSetRank} />
+              )}
+              {votingEnabled && voteState?.canVote && !(ranked && isVoted) && (
                 <button
                   onClick={onToggleVote}
                   disabled={atVoteLimit}
@@ -668,7 +723,7 @@ function SlotRow({
                     isVoted ? "border-teal bg-teal text-white" : "border-line text-ink/70 hover:border-teal"
                   }`}
                 >
-                  {isVoted ? `✓ Voted (#${myRankIndex + 1})` : "Vote"}
+                  {isVoted ? "✓ Voted" : "Vote"}
                 </button>
               )}
               {isCreator ? (

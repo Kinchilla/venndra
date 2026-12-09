@@ -72,6 +72,7 @@ export default async function EventPage(
             confirmedStart={event.confirmedStart?.toISOString() ?? null}
             confirmedEnd={event.confirmedEnd?.toISOString() ?? null}
             votingEnabled={event.votingEnabled}
+            votingMode={event.votingMode}
             writeCalendarProvider={writeCalendarProvider}
             organizerName={event.creator.name ?? "The organizer"}
             writeError={event.writeError}

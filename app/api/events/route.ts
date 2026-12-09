@@ -26,6 +26,9 @@ const eventSchema = z
     minAttendees: z.number().int().min(1).optional(),
     votingEnabled: z.boolean().default(false),
     voteTopX: z.number().int().min(1).max(10).optional(),
+    // Ranked (Borda) or unranked (one point per pick) -- #55. Defaulted so a
+    // client that predates the field still gets today's behaviour.
+    votingMode: z.enum(["RANKED", "UNRANKED"]).default("RANKED"),
     // emailListField normalises and de-duplicates (lib/emailIdentity) --
     // whoever's invited, including the creator if they chose to keep themselves in it
     emails: emailListField,
