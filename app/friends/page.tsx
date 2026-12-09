@@ -2,9 +2,11 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import { buttonClass } from "../../lib/buttonStyles";
 import { loadFriendLists, type FriendListEntry } from "../../lib/friends";
+import { displayName } from "../../lib/displayName";
 import BackButton from "../../components/BackButton";
 import FriendChip from "../../components/FriendChip";
-import Paginated from "../../components/Paginated";
+import Search from "../../components/Search";
+import SearchableSection from "../../components/SearchableSection";
 import ConnectCalendarBanner from "../../components/ConnectCalendarBanner";
 import DisplayNameBanner from "../../components/DisplayNameBanner";
 import { currentUser } from "../../lib/session";
@@ -16,6 +18,8 @@ export default async function FriendsPage() {
   // HTTP (#30). Both used to build them out of the same two queries and the
   // same three-way partition, written out twice.
   const { friends, pendingSent, pendingReceived } = await loadFriendLists(sessionUser.id);
+
+  const total = friends.length + pendingSent.length + pendingReceived.length;
 
   return (
     <main className="mx-auto max-w-3xl px-6 py-12">
@@ -31,9 +35,11 @@ export default async function FriendsPage() {
 
       <DisplayNameBanner />
 
-      <FriendSection title="Friends" entries={friends} kind="friend" />
-      <FriendSection title="Sent requests" entries={pendingSent} kind="sent" />
-      <FriendSection title="Received requests" entries={pendingReceived} kind="received" />
+      <Search placeholder="Search friends…" total={total}>
+        <FriendSection title="Friends" entries={friends} kind="friend" />
+        <FriendSection title="Sent requests" entries={pendingSent} kind="sent" />
+        <FriendSection title="Received requests" entries={pendingReceived} kind="received" />
+      </Search>
     </main>
   );
 }
@@ -48,16 +54,16 @@ function FriendSection({
   kind: "friend" | "sent" | "received";
 }) {
   return (
-    <section className="mt-10">
-      <h2 className="font-display text-lg font-semibold">{title}</h2>
-      <div className="mt-3 grid grid-cols-1 gap-2">
-        <Paginated>
-          {entries.map((e) => (
-            <FriendChip key={e.friendshipId} friendshipId={e.friendshipId} user={e.user} kind={kind} />
-          ))}
-        </Paginated>
-        {entries.length === 0 && <p className="text-sm text-ink/50">Nothing here yet.</p>}
-      </div>
-    </section>
+    <SearchableSection title={title} emptyText="Nothing here yet.">
+      {entries.map((e) => (
+        // Email is part of the match text but never the label FriendChip
+        // renders -- same rule #6 settled for FriendPicker: matching an
+        // address the searcher already typed, about their own friend,
+        // discloses nothing new; displaying one does.
+        <div key={e.friendshipId} data-search-text={`${displayName(e.user)} ${e.user.email ?? ""}`}>
+          <FriendChip friendshipId={e.friendshipId} user={e.user} kind={kind} />
+        </div>
+      ))}
+    </SearchableSection>
   );
 }

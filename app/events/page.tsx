@@ -7,7 +7,8 @@ import { asWeeklyHours } from "../../lib/searchWindow";
 import BackButton from "../../components/BackButton";
 import EventChip from "../../components/EventChip";
 import ClearSectionButton from "../../components/ClearSectionButton";
-import Paginated from "../../components/Paginated";
+import Search from "../../components/Search";
+import SearchableSection from "../../components/SearchableSection";
 import CountBadge from "../../components/CountBadge";
 import ConnectCalendarBanner from "../../components/ConnectCalendarBanner";
 import DisplayNameBanner from "../../components/DisplayNameBanner";
@@ -56,6 +57,8 @@ export default async function EventsPage() {
   const inProgress = events.filter((e) => e.status === "SEARCHING"); // createdAt desc, from the query
   const cancelled = events.filter((e) => e.status === "CANCELLED"); // createdAt desc, from the query
 
+  const total = confirmed.length + inProgress.length + past.length + cancelled.length;
+
   return (
     <main className="mx-auto max-w-3xl px-6 py-12">
       <BackButton fallbackHref="/" />
@@ -70,14 +73,16 @@ export default async function EventsPage() {
 
       <DisplayNameBanner />
 
-      <EventSection title="Confirmed" events={confirmed} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} />
-      <EventSection title="Still deciding" events={inProgress} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} showCount />
-      {past.length > 0 && (
-        <EventSection title="Past" events={past} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} muted showClear />
-      )}
-      {cancelled.length > 0 && (
-        <EventSection title="Cancelled" events={cancelled} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} muted showClear />
-      )}
+      <Search placeholder="Search events…" total={total}>
+        <EventSection title="Confirmed" events={confirmed} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} />
+        <EventSection title="Still deciding" events={inProgress} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} showCount />
+        {past.length > 0 && (
+          <EventSection title="Past" events={past} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} muted showClear />
+        )}
+        {cancelled.length > 0 && (
+          <EventSection title="Cancelled" events={cancelled} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} muted showClear />
+        )}
+      </Search>
     </main>
   );
 }
@@ -105,49 +110,54 @@ function EventSection({
   const myEventIds = events.filter((e) => e.creatorId === userId).map((e) => e.id);
 
   return (
-    <section className="mt-10">
-      <div className="flex items-center justify-between">
-        <h2 className="flex items-center gap-2 font-display text-lg font-semibold">
-          {title}
-          {showCount && <CountBadge count={events.length} />}
-        </h2>
-        {showClear && <ClearSectionButton eventIds={myEventIds} />}
-      </div>
-      <div className="mt-3 grid grid-cols-1 gap-2">
-        <Paginated>
-          {events.map((e) => (
-            <div key={e.id} className={muted ? "opacity-60" : ""}>
-              <EventChip
-                event={{
-                  id: e.id,
-                  title: e.title,
-                  organizerName: e.creatorId === userId ? "You" : displayName(e.creator),
-                  isOrganizer: e.creatorId === userId,
-                  creatorId: e.creatorId,
-                  isPast: isPast(e),
-                  status: e.status,
-                  participants: e.participants.map((p: any) => ({
-                    email: p.email,
-                    userId: p.userId,
-                    status: p.status,
-                    name: p.user?.name ?? null,
-                  })),
-                  durationMin: e.durationMin,
-                  searchStart: e.searchStart.toISOString(),
-                  searchEnd: e.searchEnd.toISOString(),
-                  filters: asWeeklyHours(e.filters) ?? {},
-                  minAttendees: e.minAttendees,
-                  confirmedStart: e.confirmedStart?.toISOString() ?? null,
-                  confirmedEnd: e.confirmedEnd?.toISOString() ?? null,
-                  writeCalendarProvider: e.writeCalendarSourceId ? writeProviderBySourceId.get(e.writeCalendarSourceId) ?? null : null,
-                  writeError: e.writeError,
-                }}
-              />
-            </div>
-          ))}
-        </Paginated>
-        {events.length === 0 && <p className="text-sm text-ink/50">Nothing here yet.</p>}
-      </div>
-    </section>
+    <SearchableSection
+      title={title}
+      titleExtra={showCount ? <CountBadge count={events.length} /> : undefined}
+      headerAction={showClear ? <ClearSectionButton eventIds={myEventIds} /> : undefined}
+      emptyText="Nothing here yet."
+    >
+      {events.map((e) => {
+        const organizerName = e.creatorId === userId ? "You" : displayName(e.creator);
+        // Not rendered by EventChip, but real data the organizer entered and
+        // worth matching on -- the same call #26 settled for email on
+        // /friends: searchable even where it isn't displayed.
+        const participantNames = e.participants
+          .map((p: any) => displayName({ name: p.user?.name ?? null, email: p.email }))
+          .join(" ");
+        const searchText = [e.title, e.location, e.description, organizerName, participantNames]
+          .filter(Boolean)
+          .join(" ");
+        return (
+          <div key={e.id} className={muted ? "opacity-60" : ""} data-search-text={searchText}>
+            <EventChip
+              event={{
+                id: e.id,
+                title: e.title,
+                organizerName,
+                isOrganizer: e.creatorId === userId,
+                creatorId: e.creatorId,
+                isPast: isPast(e),
+                status: e.status,
+                participants: e.participants.map((p: any) => ({
+                  email: p.email,
+                  userId: p.userId,
+                  status: p.status,
+                  name: p.user?.name ?? null,
+                })),
+                durationMin: e.durationMin,
+                searchStart: e.searchStart.toISOString(),
+                searchEnd: e.searchEnd.toISOString(),
+                filters: asWeeklyHours(e.filters) ?? {},
+                minAttendees: e.minAttendees,
+                confirmedStart: e.confirmedStart?.toISOString() ?? null,
+                confirmedEnd: e.confirmedEnd?.toISOString() ?? null,
+                writeCalendarProvider: e.writeCalendarSourceId ? writeProviderBySourceId.get(e.writeCalendarSourceId) ?? null : null,
+                writeError: e.writeError,
+              }}
+            />
+          </div>
+        );
+      })}
+    </SearchableSection>
   );
 }

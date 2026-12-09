@@ -4,9 +4,11 @@ import { prisma } from "../../lib/prisma";
 import { buttonClass } from "../../lib/buttonStyles";
 import { asWeeklyHours } from "../../lib/searchWindow";
 import { sortByName } from "../../lib/sortByName";
+import { displayName } from "../../lib/displayName";
 import BackButton from "../../components/BackButton";
 import GroupChip from "../../components/GroupChip";
-import Paginated from "../../components/Paginated";
+import Search from "../../components/Search";
+import SearchableSection from "../../components/SearchableSection";
 import ConnectCalendarBanner from "../../components/ConnectCalendarBanner";
 import DisplayNameBanner from "../../components/DisplayNameBanner";
 import { currentUser } from "../../lib/session";
@@ -46,25 +48,26 @@ export default async function GroupsPage() {
 
       <DisplayNameBanner />
 
-      <div className="mt-8 grid grid-cols-1 gap-2">
-        <Paginated>
-          {groups.map((g) => (
-            <GroupChip
-              key={g.id}
-              id={g.id}
-              name={g.name}
-              members={g.emails.map((email) => ({
-                email,
-                userId: byEmail.get(email)?.id ?? null,
-                name: byEmail.get(email)?.name ?? null,
-                image: byEmail.get(email)?.image ?? null,
-              }))}
-              filters={asWeeklyHours(g.defaultFilters) ?? {}}
-            />
-          ))}
-        </Paginated>
-        {groups.length === 0 && <p className="text-sm text-ink/50">No saved groups yet.</p>}
-      </div>
+      <Search placeholder="Search groups…" total={groups.length}>
+        <SearchableSection className="mt-8" emptyText="No saved groups yet.">
+          {groups.map((g) => {
+            const members = g.emails.map((email) => ({
+              email,
+              userId: byEmail.get(email)?.id ?? null,
+              name: byEmail.get(email)?.name ?? null,
+              image: byEmail.get(email)?.image ?? null,
+            }));
+            // The group's own name plus its members' names -- per #26, the
+            // member names are arguably the more useful half of this match.
+            const searchText = [g.name, ...members.map(displayName)].join(" ");
+            return (
+              <div key={g.id} data-search-text={searchText}>
+                <GroupChip id={g.id} name={g.name} members={members} filters={asWeeklyHours(g.defaultFilters) ?? {}} />
+              </div>
+            );
+          })}
+        </SearchableSection>
+      </Search>
     </main>
   );
 }
