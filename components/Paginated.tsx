@@ -24,36 +24,43 @@ export default function Paginated({ children, pageSize = 5 }: { children: ReactN
   // never a frame of empty list before the correction lands.
   const current = Math.min(page, pageCount - 1);
 
-  if (items.length <= pageSize) return <>{items}</>;
+  if (items.length === 0) return null;
 
+  const paged = items.length > pageSize;
   const start = current * pageSize;
 
+  // One shape whether or not the pager shows. Switching between two shapes as
+  // a section crosses the page size would remount every chip in it -- and a
+  // chip animating out is exactly what pushes a section across that line.
+  // The .chip-list wrapper is where row spacing lives; see globals.css.
   return (
     <>
-      {items.slice(start, start + pageSize)}
-      <div className="mt-1 flex items-center gap-1 text-sm text-ink/50">
-        <button
-          type="button"
-          onClick={() => setPage(current - 1)}
-          disabled={current === 0}
-          aria-label="Previous page"
-          className="rounded-full px-2 py-0.5 transition enabled:hover:text-ink disabled:opacity-30"
-        >
-          ‹
-        </button>
-        <span className="tabular-nums">
-          {current + 1} of {pageCount}
-        </span>
-        <button
-          type="button"
-          onClick={() => setPage(current + 1)}
-          disabled={current === pageCount - 1}
-          aria-label="Next page"
-          className="rounded-full px-2 py-0.5 transition enabled:hover:text-ink disabled:opacity-30"
-        >
-          ›
-        </button>
-      </div>
+      <div className="chip-list">{paged ? items.slice(start, start + pageSize) : items}</div>
+      {paged && (
+        <div className="mt-3 flex items-center gap-1 text-sm text-ink/50">
+          <button
+            type="button"
+            onClick={() => setPage(current - 1)}
+            disabled={current === 0}
+            aria-label="Previous page"
+            className="rounded-full px-2 py-0.5 transition enabled:hover:text-ink disabled:opacity-30"
+          >
+            ‹
+          </button>
+          <span className="tabular-nums">
+            {current + 1} of {pageCount}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPage(current + 1)}
+            disabled={current === pageCount - 1}
+            aria-label="Next page"
+            className="rounded-full px-2 py-0.5 transition enabled:hover:text-ink disabled:opacity-30"
+          >
+            ›
+          </button>
+        </div>
+      )}
     </>
   );
 }

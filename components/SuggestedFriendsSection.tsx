@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import ChipRow from "./ChipRow";
 import SuggestedFriendChip from "./SuggestedFriendChip";
 
 // Mirrors SuggestedFriendChip's type: one resolved label, no raw name and no
@@ -8,17 +9,10 @@ import SuggestedFriendChip from "./SuggestedFriendChip";
 // convenience.
 type SuggestedUser = { id: string; displayName: string; image: string | null };
 
-// A chip that has been acted on fades, then its row collapses (see the
-// .suggestion-row rules in globals.css). The unmount is driven by the row's
-// transitionend rather than a timer, so that `prefers-reduced-motion` -- which
-// collapses every duration to ~0 -- removes the chip immediately instead of
-// leaving it sitting there for the length of an animation that never ran.
-// These are only backstops for an end event that never arrives, e.g. the
-// animation being interrupted or the tab backgrounded partway through, so they
-// sit comfortably above the durations in the stylesheet (300ms + 240ms to
-// leave, 320ms to enter) rather than racing them.
-const LEAVE_FALLBACK_MS = 900;
-const ENTER_FALLBACK_MS = 600;
+// A chip that has been acted on fades, then its row collapses; a replacement
+// grows in. The motion and its timing live in components/ChipRow, shared with
+// the server-rendered lists (#24). What's particular to this list is the
+// choreography around it: the held-back replacement and the height lock.
 
 // How long the list takes to settle to its natural height once a swap is over,
 // in step with the `transition: height` on .suggestion-list.
@@ -173,87 +167,21 @@ export default function SuggestedFriendsSection() {
           collapses along with a row that is on its way out. */}
       <div
         ref={listRef}
-        className="suggestion-list"
+        className="chip-list suggestion-list"
         style={lockedHeight !== null ? { height: `${lockedHeight}px` } : undefined}
       >
         {items.map((u) => (
-          <SuggestionRow
+          <ChipRow
             key={u.id}
-            userId={u.id}
+            id={u.id}
             leaving={leaving.has(u.id)}
             entering={entering.has(u.id)}
             onLeft={endLeave}
             onEntered={endEnter}
           >
             <SuggestedFriendChip user={u} onGone={beginLeave} />
-          </SuggestionRow>
+          </ChipRow>
         ))}
-      </div>
-    </div>
-  );
-}
-
-function SuggestionRow({
-  userId,
-  leaving,
-  entering,
-  onLeft,
-  onEntered,
-  children,
-}: {
-  userId: string;
-  leaving: boolean;
-  entering: boolean;
-  onLeft: (userId: string) => void;
-  onEntered: (userId: string) => void;
-  children: React.ReactNode;
-}) {
-  const [el, setEl] = useState<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!leaving || !el) return;
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      onLeft(userId);
-    };
-    // Only the collapse ends the row -- the opacity transition finishes first,
-    // while the chip still occupies its space.
-    const onTransitionEnd = (e: TransitionEvent) => {
-      if (e.target === el && e.propertyName === "grid-template-rows") finish();
-    };
-    el.addEventListener("transitionend", onTransitionEnd);
-    const timer = window.setTimeout(finish, LEAVE_FALLBACK_MS);
-    return () => {
-      el.removeEventListener("transitionend", onTransitionEnd);
-      window.clearTimeout(timer);
-    };
-  }, [leaving, el, userId, onLeft]);
-
-  useEffect(() => {
-    if (!entering || !el) return;
-    // Cleared once it has played: the fade-in keyframe holds opacity via
-    // fill-mode, and an animation's filled value outranks a transition, so
-    // leaving it applied would stop this chip from ever fading back out.
-    const onAnimationEnd = () => onEntered(userId);
-    el.addEventListener("animationend", onAnimationEnd);
-    const timer = window.setTimeout(onAnimationEnd, ENTER_FALLBACK_MS);
-    return () => {
-      el.removeEventListener("animationend", onAnimationEnd);
-      window.clearTimeout(timer);
-    };
-  }, [entering, el, userId, onEntered]);
-
-  return (
-    <div
-      ref={setEl}
-      className="suggestion-row"
-      data-leaving={leaving ? "true" : undefined}
-      data-entering={entering ? "true" : undefined}
-    >
-      <div className="suggestion-row-inner">
-        <div className="suggestion-row-pad">{children}</div>
       </div>
     </div>
   );

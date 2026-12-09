@@ -76,12 +76,11 @@ export default async function EventsPage() {
       <Search placeholder="Search events…" total={total}>
         <EventSection title="Confirmed" events={confirmed} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} />
         <EventSection title="Still deciding" events={inProgress} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} showCount />
-        {past.length > 0 && (
-          <EventSection title="Past" events={past} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} muted showClear />
-        )}
-        {cancelled.length > 0 && (
-          <EventSection title="Cancelled" events={cancelled} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} muted showClear />
-        )}
+        {/* Rendered even when empty, and hidden by the section itself -- so
+            that losing the last chip, or a Clear, collapses the section
+            rather than the server dropping it between frames (#24). */}
+        <EventSection title="Past" events={past} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} muted showClear collapseWhenEmpty />
+        <EventSection title="Cancelled" events={cancelled} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} muted showClear collapseWhenEmpty />
       </Search>
     </main>
   );
@@ -96,6 +95,7 @@ function EventSection({
   muted = false,
   showClear = false,
   showCount = false,
+  collapseWhenEmpty = false,
 }: {
   title: string;
   events: any[];
@@ -106,6 +106,7 @@ function EventSection({
   showClear?: boolean;
   /** Repeats the header's Events badge beside the heading, so the number up there has a visible destination. */
   showCount?: boolean;
+  collapseWhenEmpty?: boolean;
 }) {
   const myEventIds = events.filter((e) => e.creatorId === userId).map((e) => e.id);
 
@@ -115,6 +116,7 @@ function EventSection({
       titleExtra={showCount ? <CountBadge count={events.length} /> : undefined}
       headerAction={showClear ? <ClearSectionButton eventIds={myEventIds} /> : undefined}
       emptyText="Nothing here yet."
+      collapseWhenEmpty={collapseWhenEmpty}
     >
       {events.map((e) => {
         const organizerName = e.creatorId === userId ? "You" : displayName(e.creator);

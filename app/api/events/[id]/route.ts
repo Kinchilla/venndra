@@ -50,7 +50,12 @@ export async function DELETE(_req: NextRequest, props: { params: Promise<{ id: s
   // Cascades to delete its EventParticipant and EventVote rows too (see
   // the onDelete: Cascade on those relations in schema.prisma) -- nothing
   // extra to clean up manually here.
-  await prisma.event.delete({ where: { id: event.id } });
+  //
+  // deleteMany rather than delete: two requests for the same event can both
+  // pass the findUnique above before either deletes, and `delete` would then
+  // throw P2025 on the second one. Either way the event is gone -- which is
+  // what the caller asked for -- so a row that's already missing is a no-op.
+  await prisma.event.deleteMany({ where: { id: event.id } });
 
   return NextResponse.json({ ok: true });
 }

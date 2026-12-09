@@ -98,35 +98,51 @@ h1, h2, h3, .font-display {
    `align-content: start` is load-bearing: a grid given an explicit height
    stretches its auto-sized rows to fill it, which would puff the chips up
    whenever the pinned height ran ahead of the content. */
-.suggestion-list {
+/* Chip lists that animate rows in and out (#24): components/ChipRow.tsx is
+   the row, used by SearchableSection on /friends, /events and /groups and by
+   SuggestedFriendsSection on /friends/new.
+
+   No `gap` on the list: a collapsed row would still leave a gap-sized ghost
+   where it used to be. The spacing is padding-top inside each row instead,
+   and the list pulls itself up by the same amount so the first row's padding
+   doesn't push it down. Top rather than bottom so there's no :last-child
+   exception -- with one, removing the last chip would hand its "no padding"
+   to the row above at the moment of unmount, and that row would snap 8px. */
+.chip-list {
   display: grid;
+  /* A list with a pinned height (SuggestedFriendsSection's height lock) would
+     otherwise stretch its rows to fill it. */
   align-content: start;
+  margin-top: -0.5rem;
+}
+/* On a child of the clipped element, not the clipped element itself: a 0fr
+   track zeroes an item's content box but not its padding, so padding on
+   .chip-row-inner would survive the collapse and leave a sliver that then
+   disappears in a snap. One level further in, it is clipped along with
+   everything else and the row really does reach zero. */
+.chip-list > .chip-row > .chip-row-inner > .chip-row-pad {
+  padding-top: 0.5rem;
+}
+
+.suggestion-list {
   transition: height 240ms ease;
 }
 
-.suggestion-row {
+.chip-row {
   display: grid;
   grid-template-rows: 1fr;
 }
-.suggestion-row-inner {
+.chip-row-inner {
+  min-height: 0;
+}
+/* Clipped only while animating, so nothing at rest gets its overflow cut off. */
+.chip-row[data-leaving="true"] > .chip-row-inner,
+.chip-row[data-entering="true"] > .chip-row-inner {
   overflow: hidden;
 }
-/* The spacing sits on a child of the clipped element rather than on the
-   clipped element itself. A 0fr track zeroes an item's content box but not its
-   padding, so padding here would survive the collapse and leave an 8px sliver
-   where the chip used to be -- which then disappears in a snap on unmount,
-   the exact jump the animation exists to avoid. One level further in, it gets
-   clipped along with everything else and the row really does reach zero. */
-.suggestion-row-pad {
-  padding-bottom: 0.5rem;
-}
-.suggestion-row:last-child .suggestion-row-pad {
-  padding-bottom: 0;
-}
-.suggestion-row[data-leaving="true"] {
+.chip-row[data-leaving="true"] {
   opacity: 0;
   grid-template-rows: 0fr;
-  pointer-events: none;
   transition: opacity 300ms ease, grid-template-rows 240ms ease 300ms;
 }
 
@@ -135,10 +151,10 @@ h1, h2, h3, .font-display {
    animates -- which reads as the list jerking downwards underneath the chip.
    Animating grid-template-rows from a keyframe avoids having to mount the row
    collapsed and flip it open on a later frame. */
-.suggestion-row[data-entering="true"] {
-  animation: suggestion-enter 320ms ease both;
+.chip-row[data-entering="true"] {
+  animation: chip-enter 320ms ease both;
 }
-@keyframes suggestion-enter {
+@keyframes chip-enter {
   from {
     opacity: 0;
     grid-template-rows: 0fr;
@@ -147,8 +163,8 @@ h1, h2, h3, .font-display {
 
 @media (prefers-reduced-motion: reduce) {
   /* The global rule above collapses the durations but not the delay, which
-     would otherwise leave a 150ms pause before the row closes. */
-  .suggestion-row[data-leaving="true"] {
+     would otherwise leave a 300ms pause before the row closes. */
+  .chip-row[data-leaving="true"] {
     transition-delay: 0ms;
   }
 }

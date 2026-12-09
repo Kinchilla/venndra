@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, useTransition } from "react";
+import { useChipLeaving } from "../components/ChipRow";
 
 /**
  * Keeps a button inactive from the click until the change it caused is
@@ -45,6 +46,12 @@ import { useCallback, useEffect, useState, useTransition } from "react";
  * from their own state in the same batch that clears the pending flag -- have
  * no gap to close and don't need this. ConnectedAccountsSection and
  * PhoneVerifyButton are already correct on those grounds.
+ *
+ * One more way for the gap to reopen: since #24, a chip the refresh removed
+ * doesn't unmount at that commit -- it stays on screen for the length of its
+ * leave animation (components/ChipRow). Inside a departing row the action
+ * therefore stays pending until the unmount, so the chip fades out still
+ * reading "Removing…" rather than flicking back to "Remove friend".
  */
 export function usePendingAction<K extends string = string>() {
   const [pending, setPending] = useState<K | null>(null);
@@ -54,12 +61,13 @@ export function usePendingAction<K extends string = string>() {
   // for a transition that finished without ever reporting itself pending, and
   // the button would stay disabled for good.
   const [committed, setCommitted] = useState(false);
+  const leaving = useChipLeaving();
 
   useEffect(() => {
-    if (!committed || isCommitting) return;
+    if (!committed || isCommitting || leaving) return;
     setCommitted(false);
     setPending(null);
-  }, [committed, isCommitting]);
+  }, [committed, isCommitting, leaving]);
 
   const begin = useCallback((key: K) => {
     setCommitted(false);
@@ -82,7 +90,7 @@ export function usePendingAction<K extends string = string>() {
     /** Which action is in flight, for the label. */
     pending,
     /** Anything in flight, or its result still committing -- what `disabled` wants. */
-    busy: pending !== null || isCommitting,
+    busy: pending !== null || isCommitting || leaving,
     begin,
     release,
     commit,

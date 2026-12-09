@@ -1,8 +1,10 @@
 "use client";
 
-import { Children, isValidElement, type ReactNode } from "react";
+import { isValidElement, type ReactNode } from "react";
+import ChipRow from "./ChipRow";
 import Paginated from "./Paginated";
 import { useSearchQuery } from "./Search";
+import { useChipPresence } from "../hooks/useChipPresence";
 
 /**
  * Filters a section's chips against the page's shared search query (see
@@ -19,6 +21,15 @@ import { useSearchQuery } from "./Search";
  * included: a bare "Confirmed" heading over nothing explains itself worse
  * than not being there.
  *
+ * Chips the server stops rendering animate out rather than vanishing (#24) --
+ * see hooks/useChipPresence for how, and components/ChipRow for the motion.
+ *
+ * `collapseWhenEmpty` is for sections that shouldn't exist at all when empty
+ * (/events' Past and Cancelled). The page renders them unconditionally and
+ * this hides them, so that losing the last chip -- or a Clear taking all of
+ * them at once -- collapses the whole section, heading and all, as one unit,
+ * rather than the server dropping it between frames.
+ *
  * `title` is optional for pages with a single unheaded section (/groups).
  */
 export default function SearchableSection({
@@ -27,6 +38,7 @@ export default function SearchableSection({
   headerAction,
   emptyText,
   className = "mt-10",
+  collapseWhenEmpty = false,
   children,
 }: {
   title?: ReactNode;
@@ -34,10 +46,12 @@ export default function SearchableSection({
   headerAction?: ReactNode;
   emptyText: string;
   className?: string;
+  collapseWhenEmpty?: boolean;
   children: ReactNode;
 }) {
+  const { items, leaving, entering, live, sectionAppear, emptyAppear, endLeave, endEnter, endAllLeaving } =
+    useChipPresence(children);
   const query = useSearchQuery().trim().toLowerCase();
-  const items = Children.toArray(children);
   const filtered = query
     ? items.filter((item) => {
         const text = isValidElement(item) ? (item.props as Record<string, unknown>)["data-search-text"] : undefined;
@@ -47,7 +61,14 @@ export default function SearchableSection({
 
   if (query && filtered.length === 0) return null;
 
-  return (
+  // The section itself is the thing leaving. Its rows still play their own
+  // fade inside it, but don't get to finish independently -- if one did, the
+  // section would lose its last item and unmount mid-collapse. The section's
+  // own end clears them all.
+  const sectionLeaving = collapseWhenEmpty && live === 0;
+  if (sectionLeaving && items.length === 0) return null;
+
+  const section = (
     <section className={className}>
       {title !== undefined && (
         <div className="flex items-center justify-between">
@@ -58,10 +79,38 @@ export default function SearchableSection({
           {headerAction}
         </div>
       )}
-      <div className={title !== undefined ? "mt-3 grid grid-cols-1 gap-2" : "grid grid-cols-1 gap-2"}>
-        <Paginated>{filtered}</Paginated>
-        {filtered.length === 0 && <p className="text-sm text-ink/50">{emptyText}</p>}
+      <div className={title !== undefined ? "mt-3" : undefined}>
+        <Paginated>
+          {filtered.map((el) => {
+            const key = String(el.key);
+            return (
+              <ChipRow
+                key={key}
+                id={key}
+                leaving={leaving.has(key)}
+                entering={entering.has(key)}
+                onLeft={sectionLeaving ? undefined : endLeave}
+                onEntered={endEnter}
+              >
+                {el}
+              </ChipRow>
+            );
+          })}
+        </Paginated>
+        {filtered.length === 0 && (
+          <ChipRow appear={emptyAppear}>
+            <p className="text-sm text-ink/50">{emptyText}</p>
+          </ChipRow>
+        )}
       </div>
     </section>
+  );
+
+  if (!collapseWhenEmpty) return section;
+
+  return (
+    <ChipRow leaving={sectionLeaving} appear={sectionAppear} onLeft={endAllLeaving}>
+      {section}
+    </ChipRow>
   );
 }
