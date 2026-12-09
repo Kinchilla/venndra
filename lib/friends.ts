@@ -75,6 +75,34 @@ export async function validateNoPausedInvitees(userEmail: string, emails: string
   return pausedInviteeMessage(paused.map(displayName));
 }
 /**
+ * Where the viewer stands with one other person, from the viewer's side.
+ * `sent` and `received` are pending requests in each direction; "none" covers
+ * both "never asked" and "asked and was declined", since declining deletes the
+ * row (app/api/friends/[id]).
+ */
+export type Relation = "self" | "friends" | "sent" | "received" | "none";
+
+/**
+ * Every other user the viewer has a Friendship row with, keyed by their id.
+ * Anyone missing from the map is "none". One query regardless of how many
+ * people are on screen, which is what lets /events label every invitee on
+ * every chip without a lookup per person (#32).
+ */
+export async function loadRelations(userId: string): Promise<Map<string, Exclude<Relation, "self" | "none">>> {
+  const rows = await prisma.friendship.findMany({
+    where: { OR: [{ requesterId: userId }, { addresseeId: userId }] },
+    select: { requesterId: true, addresseeId: true, status: true },
+  });
+  const relations = new Map<string, Exclude<Relation, "self" | "none">>();
+  for (const row of rows) {
+    const iSent = row.requesterId === userId;
+    const otherId = iSent ? row.addresseeId : row.requesterId;
+    relations.set(otherId, row.status === "ACCEPTED" ? "friends" : iSent ? "sent" : "received");
+  }
+  return relations;
+}
+
+/**
  * Everything the friends UI needs about one relationship: who, and which row
  * to act on.
  *

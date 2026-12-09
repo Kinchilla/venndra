@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useClientValue } from "../hooks/useClientValue";
@@ -11,12 +11,18 @@ import type { WeeklyHours } from "../lib/searchWindow";
 import { buttonClass } from "../lib/buttonStyles";
 import { displayName } from "../lib/displayName";
 import { apiErrorMessage } from "../lib/apiError";
+// Type-only: erased at build, so lib/friends' prisma import never reaches the
+// client bundle.
+import type { Relation } from "../lib/friends";
+import SessionEndedNotice from "./SessionEndedNotice";
 
 type Participant = {
   email: string;
   userId: string | null;
   status: "INVITED" | "CONNECTED";
   name: string | null;
+  /** The viewer's standing with this person -- drives the row's friend action (#32). */
+  relation: Relation;
 };
 // The reassign picker, which only the organizer can open. `email` survives
 // issue #6's sweep here because it isn't a disclosure: every candidate is
@@ -37,6 +43,7 @@ type EventChipData = {
   organizerName: string;
   isOrganizer: boolean;
   creatorId: string;
+  organizerRelation: Relation;
   isPast: boolean;
   status: string;
   participants: Participant[];
@@ -289,21 +296,48 @@ export default function EventChip({ event }: { event: EventChipData }) {
       <div className="accordion" data-open={expanded}>
         <div className="accordion-inner">
           <div className="border-t border-line/60 px-4 py-3 text-sm">
-            <p className="text-ink/70">
-              <span className="text-ink/50">Organizer: </span>
-              {event.organizerName}
-            </p>
+            {/* The organizer gets their own action here rather than in the
+                list below: they needn't be a participant row at all (the
+                creator can take themselves off the invite list), and when
+                they are, offering the same button twice would be noise. */}
+            <div className="flex flex-wrap items-center gap-x-2 text-ink/70">
+              <p>
+                <span className="text-ink/50">Organizer: </span>
+                {event.organizerName}
+              </p>
+              <FriendAction userId={event.creatorId} relation={event.organizerRelation} label={event.organizerName} />
+            </div>
             {/* Names, not addresses. This list is shown to everyone on the
                 event, so the old version handed each attendee the email of
                 every other attendee -- most of whom they had never invited
                 and might not know at all. Issue #6. Everyone here is a
                 Venndra account (lib/friends.validateAllFriends refuses an
                 invite otherwise), so there is always a display name or a
-                deliberate choice to show an address in its place. */}
-            <p className="mt-1.5 text-ink/70">
-              <span className="text-ink/50">Invited: </span>
-              {event.participants.map(displayName).join(", ")}
-            </p>
+                deliberate choice to show an address in its place.
+
+                One row per person since #32, so each can carry a friend
+                action: meeting someone through an event is exactly when you'd
+                want to add them, and making that a trip to /friends meant
+                asking for an address the viewer was never given. */}
+            <div className="mt-1.5 text-ink/70">
+              <span className="text-ink/50">Invited:</span>
+              <ul className="mt-1 grid grid-cols-1 gap-1 pl-3">
+                {event.participants.map((p) => {
+                  const label = displayName(p);
+                  const isOrganizerRow = p.userId === event.creatorId;
+                  return (
+                    <li key={p.email} className="flex min-h-6 flex-wrap items-center gap-x-2">
+                      <span className="min-w-0 truncate">
+                        {label}
+                        {p.relation === "self" && <span className="text-ink/40"> (you)</span>}
+                        {isOrganizerRow && p.relation !== "self" && <span className="text-ink/40"> (organizer)</span>}
+                      </span>
+                      {!isOrganizerRow && <FriendAction userId={p.userId} relation={p.relation} label={label} />}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
             <p className="mt-1.5 text-ink/70">
               <span className="text-ink/50">Length: </span>
               {event.durationMin >= 60 ? `${event.durationMin / 60} hr` : `${event.durationMin} min`}
@@ -451,6 +485,144 @@ export default function EventChip({ event }: { event: EventChipData }) {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** How long the "Sending friend request…" line stays up, Undo-able, before anything is sent. */
+const UNDO_WINDOW_MS = 5000;
+/** Then it fades over this long, and the request goes out once it's gone. Matches the duration-500 below. */
+const FADE_MS = 500;
+
+/**
+ * The small orange + after a person's name (#32). Shown for anyone you aren't
+ * friends with and haven't already asked; "requested" once you have; nothing
+ * for friends or yourself, so a list of people you know stays a plain list.
+ *
+ * One button for both directions. If they've already asked you, the same + is
+ * an accept: app/api/friends completes a request pending the other way rather
+ * than creating a second one, so the chip needs no endpoint of its own and the
+ * viewer needn't know which case they're in. Declining stays on /friends.
+ *
+ * A bare + doesn't say what it does, so the first press doesn't do it yet. It
+ * puts up "Sending friend request…" with an Undo for UNDO_WINDOW_MS, fades,
+ * and only then sends -- the person can see what they triggered and back out
+ * before anyone is emailed. If the row unmounts inside that window (navigating
+ * away), nothing is sent: an action they never saw finish shouldn't happen
+ * behind their back.
+ *
+ * Sends by userId, never by name or address -- names collide since #6, and an
+ * id can't be ambiguous about which of two "Sam"s it means. Success refreshes
+ * the page rather than flipping local state, so the same person changes on
+ * every chip at once (usePendingAction keeps it pending until that lands).
+ */
+function FriendAction({ userId, relation, label }: { userId: string | null; relation: Relation; label: string }) {
+  const router = useRouter();
+  const { busy, begin, release, commit } = usePendingAction<"send">();
+  const [phase, setPhase] = useState<"idle" | "counting" | "fading">("idle");
+  const [error, setError] = useState<string | null>(null);
+  const [sessionEnded, setSessionEnded] = useState(false);
+  const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  const clearTimers = () => {
+    timers.current.forEach(clearTimeout);
+    timers.current = [];
+  };
+  useEffect(() => clearTimers, []);
+
+  if (relation === "self" || relation === "friends" || userId === null) return null;
+  if (relation === "sent") return <span className="text-xs text-ink/40">requested</span>;
+
+  const accepting = relation === "received";
+
+  function handlePlus() {
+    setError(null);
+    setSessionEnded(false);
+    setPhase("counting");
+    timers.current = [
+      setTimeout(() => setPhase("fading"), UNDO_WINDOW_MS),
+      setTimeout(send, UNDO_WINDOW_MS + FADE_MS),
+    ];
+  }
+
+  function handleUndo() {
+    clearTimers();
+    setPhase("idle");
+  }
+
+  async function send() {
+    timers.current = [];
+    begin("send");
+    const res = await fetch("/api/friends", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId }),
+    });
+    if (res.ok) {
+      commit(() => router.refresh());
+      return;
+    }
+    release();
+    setPhase("idle");
+    if (res.status === 401) {
+      setSessionEnded(true);
+      return;
+    }
+    setError(await apiErrorMessage(res, accepting ? "Couldn't accept that request." : "Couldn't send that request."));
+    // 409 means this row is stale -- a request went out from another tab, or
+    // you became friends in the meantime. Refresh so the row catches up: it
+    // re-renders as "requested" or as nothing, which drops the message above
+    // along with the +, and the new state is the answer anyway.
+    if (res.status === 409) router.refresh();
+  }
+
+  return (
+    <div className="inline-flex flex-wrap items-center gap-x-2">
+      {phase === "idle" && !busy ? (
+        <button
+          onClick={handlePlus}
+          aria-label={accepting ? `Accept friend request from ${label}` : `Send friend request to ${label}`}
+          title={accepting ? "Accept friend request" : "Send friend request"}
+          // 1.08em (~15px at text-sm): chosen by eye, halfway between the
+          // full 20px line height (too big) and Inter's 10px cap height
+          // (too small). In em so it follows the row's font size.
+          //
+          // Vertical centre ~0.29em above the baseline, also chosen by eye:
+          // halfway between centred on the capitals (0.35em -- Inter's caps
+          // measure 0.70em as rendered) and equal overshoot of caps and y/j
+          // descenders (0.2325em; descenders reach 0.235em below), after
+          // trying both. Flex centring alone
+          // puts it ~0.39em up; the 0.10em nudge brings it down. The ::after
+          // widens the hit target to ~35px without enlarging the dot.
+          className="relative flex h-[1.08em] w-[1.08em] shrink-0 translate-y-[0.1em] items-center justify-center rounded-full bg-amber text-white transition hover:brightness-105 active:brightness-95 after:absolute after:-inset-2.5 after:content-['']"
+        >
+          <svg viewBox="0 0 10 10" className="h-[65%] w-[65%]" aria-hidden="true">
+            <path d="M5 1.5v7M1.5 5h7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+          </svg>
+        </button>
+      ) : (
+        // Stays mounted, transparent, while the request is in flight, so the
+        // row doesn't jump twice (+ -> nothing -> "requested").
+        <span
+          role="status"
+          className={`inline-flex items-center gap-2 text-xs text-ink/50 transition-opacity duration-500 ${
+            phase === "counting" ? "opacity-100" : "opacity-0"
+          }`}
+        >
+          {accepting ? "Accepting friend request…" : "Sending friend request…"}
+          <button
+            onClick={handleUndo}
+            disabled={phase !== "counting"}
+            className="font-medium text-teal underline-offset-2 hover:underline"
+          >
+            Undo
+          </button>
+        </span>
+      )}
+      {error && <span className="text-xs text-red-600">{error}</span>}
+      {sessionEnded && (
+        <SessionEndedNotice action={accepting ? "accept this request" : "send this request"} className="text-xs text-red-600" />
+      )}
     </div>
   );
 }

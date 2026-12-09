@@ -13,6 +13,7 @@ import CountBadge from "../../components/CountBadge";
 import ConnectCalendarBanner from "../../components/ConnectCalendarBanner";
 import DisplayNameBanner from "../../components/DisplayNameBanner";
 import { currentUser } from "../../lib/session";
+import { loadRelations, type Relation } from "../../lib/friends";
 
 export default async function EventsPage() {
   const sessionUser = await currentUser();
@@ -38,6 +39,13 @@ export default async function EventsPage() {
       })
     : [];
   const writeProviderBySourceId = new Map(writeSources.map((s) => [s.id, s.connectedCalendar.provider]));
+
+  // Where the viewer stands with everyone on every chip, so each invitee row
+  // can offer the right friend action (#32). One query for the whole page,
+  // not one per event.
+  const relations = await loadRelations(userId);
+  const relationTo = (otherId: string | null): Relation =>
+    otherId === null ? "none" : otherId === userId ? "self" : relations.get(otherId) ?? "none";
 
   const now = new Date();
   const isPast = (e: any) => e.confirmedEnd !== null && e.confirmedEnd < now;
@@ -74,13 +82,13 @@ export default async function EventsPage() {
       <DisplayNameBanner />
 
       <Search placeholder="Search events…" total={total}>
-        <EventSection title="Confirmed" events={confirmed} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} />
-        <EventSection title="Still deciding" events={inProgress} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} showCount />
+        <EventSection title="Confirmed" events={confirmed} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} relationTo={relationTo} />
+        <EventSection title="Still deciding" events={inProgress} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} relationTo={relationTo} showCount />
         {/* Rendered even when empty, and hidden by the section itself -- so
             that losing the last chip, or a Clear, collapses the section
             rather than the server dropping it between frames (#24). */}
-        <EventSection title="Past" events={past} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} muted showClear collapseWhenEmpty />
-        <EventSection title="Cancelled" events={cancelled} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} muted showClear collapseWhenEmpty />
+        <EventSection title="Past" events={past} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} relationTo={relationTo} muted showClear collapseWhenEmpty />
+        <EventSection title="Cancelled" events={cancelled} userId={userId} isPast={isPast} writeProviderBySourceId={writeProviderBySourceId} relationTo={relationTo} muted showClear collapseWhenEmpty />
       </Search>
     </main>
   );
@@ -92,6 +100,7 @@ function EventSection({
   userId,
   isPast,
   writeProviderBySourceId,
+  relationTo,
   muted = false,
   showClear = false,
   showCount = false,
@@ -102,6 +111,7 @@ function EventSection({
   userId: string;
   isPast: (e: any) => boolean;
   writeProviderBySourceId: Map<string, string>;
+  relationTo: (otherId: string | null) => Relation;
   muted?: boolean;
   showClear?: boolean;
   /** Repeats the header's Events badge beside the heading, so the number up there has a visible destination. */
@@ -138,6 +148,7 @@ function EventSection({
                 organizerName,
                 isOrganizer: e.creatorId === userId,
                 creatorId: e.creatorId,
+                organizerRelation: relationTo(e.creatorId),
                 isPast: isPast(e),
                 status: e.status,
                 participants: e.participants.map((p: any) => ({
@@ -145,6 +156,7 @@ function EventSection({
                   userId: p.userId,
                   status: p.status,
                   name: p.user?.name ?? null,
+                  relation: relationTo(p.userId),
                 })),
                 durationMin: e.durationMin,
                 searchStart: e.searchStart.toISOString(),
