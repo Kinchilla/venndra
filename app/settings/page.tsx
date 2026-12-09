@@ -13,11 +13,12 @@ import ConnectedAccountsSection from "../../components/ConnectedAccountsSection"
 import NotificationSettingsForm from "../../components/NotificationSettingsForm";
 import LogoutButton from "../../components/LogoutButton";
 import AccountManagement from "../../components/AccountManagement";
+import Tabs from "../../components/Tabs";
 import { currentUser } from "../../lib/session";
 
 export default async function SettingsPage(
   props: {
-    searchParams?: Promise<{ connectError?: string; needsCalendar?: string }>;
+    searchParams?: Promise<{ connectError?: string; needsCalendar?: string; tab?: string }>;
   }
 ) {
   const searchParams = await props.searchParams;
@@ -46,6 +47,17 @@ export default async function SettingsPage(
     where: { creatorId: userId, OR: [{ status: "SEARCHING" }, upcomingConfirmedWhere()] },
   });
 
+  // Which tab to open on. An explicit ?tab= wins; otherwise a redirect that
+  // came here about calendars opens on the calendars tab, so the banner above
+  // the bar and the controls it's talking about are on screen together --
+  // landing on Profile would tell someone to connect a calendar while showing
+  // them a name field. The magic-link codes are excluded because they arrive
+  // through the same param but have nothing to do with calendars (see
+  // connectErrorMessage).
+  const connectFailure =
+    !!searchParams?.connectError && !["Verification", "EmailSignin"].includes(searchParams.connectError);
+  const initialTab = searchParams?.tab ?? (searchParams?.needsCalendar || connectFailure ? "calendars" : "profile");
+
   return (
     <main className="mx-auto max-w-2xl px-6 py-12">
       <BackButton fallbackHref="/events" />
@@ -57,7 +69,8 @@ export default async function SettingsPage(
       {/*
         Both banners explain why the user is on a page they didn't navigate to
         themselves, so they belong together at the top -- above Profile, which
-        is otherwise the first thing a redirected user sees.
+        is otherwise the first thing a redirected user sees -- and above the tab
+        bar, so no tab can hide them.
 
         The error one used to live inside the Connected calendars section, on
         the reasoning that it was always about connecting an account and so
@@ -85,76 +98,111 @@ export default async function SettingsPage(
         </p>
       )}
 
-      <section className="mt-8">
-        <h2 className="font-display text-lg font-semibold">Profile</h2>
-        <div className="mt-3">
-          <ProfileForm
-            initialName={user.name ?? ""}
-            initialTimezone={user.timezone}
-            image={user.image}
-            email={user.email}
-            phone={user.phone}
-            phoneCountry={user.phoneCountry}
-            phoneVerified={!!user.phoneVerifiedAt}
-            // Read on the server, since the Twilio credentials must never
-            // reach the client -- the field only needs the yes/no.
-            canSendSms={smsConfigured()}
-          />
-        </div>
-      </section>
+      {/*
+        Four tabs (#58). The banners above stay outside them on purpose, so a
+        redirected user sees the explanation whichever tab they land on.
 
-      <section className="mt-10">
-        <h2 className="font-display text-lg font-semibold">Default search times</h2>
-        <p className="mt-1 text-sm text-ink/50">
-          Set your own default for the "Only look at" filter on new searches, instead of the app's built-in default (Mon–Fri, 6–10pm). Starting a search from a saved group still overrides this, same as today.
-        </p>
-        <div className="mt-3">
-          <DefaultSearchTimesForm initialFilters={asWeeklyHours(user.defaultSearchFilters)} />
-        </div>
-      </section>
+        Account used to be last on one long page, and that position was the
+        whole of its de-emphasis. Tabs make every section one click away, so
+        it now rests on two things: Account is still the last tab, and it's
+        never the one the page opens on. Pushing the tab to the far end of the
+        bar was tried and read as misaligned rather than as set apart. Still no
+        box or colour on the section itself; see AccountManagement for why.
+      */}
+      <div className="mt-8">
+        <Tabs
+          label="Settings sections"
+          initialTab={initialTab}
+          tabs={[
+            {
+              id: "profile",
+              label: "Profile",
+              panel: (
+                <div className="mt-6">
+                  <ProfileForm
+                    initialName={user.name ?? ""}
+                    initialTimezone={user.timezone}
+                    image={user.image}
+                    email={user.email}
+                    phone={user.phone}
+                    phoneCountry={user.phoneCountry}
+                    phoneVerified={!!user.phoneVerifiedAt}
+                    // Read on the server, since the Twilio credentials must never
+                    // reach the client -- the field only needs the yes/no.
+                    canSendSms={smsConfigured()}
+                  />
+                </div>
+              ),
+            },
+            {
+              id: "calendars",
+              label: "Calendars and Scheduling",
+              panel: (
+                <>
+                  <section className="mt-6">
+                    <h2 className="font-display text-lg font-semibold">Connected calendars</h2>
+                    <p className="mt-1 text-sm text-ink/50">
+                      Pick which calendars count toward your availability, and which one new events get added to.
+                    </p>
+                    <div className="mt-3">
+                      <CalendarSourcesPanel />
+                    </div>
+                  </section>
 
-      <section className="mt-10">
-        <h2 className="font-display text-lg font-semibold">Connected calendars</h2>
-        <p className="mt-1 text-sm text-ink/50">
-          Pick which calendars count toward your availability, and which one new events get added to.
-        </p>
-        <div className="mt-3">
-          <CalendarSourcesPanel />
-        </div>
-      </section>
+                  <section className="mt-10">
+                    <h2 className="font-display text-lg font-semibold">Connected accounts</h2>
+                    <p className="mt-1 text-sm text-ink/50">
+                      The accounts Venndra reads calendars from. Connect another below, or disconnect one, which
+                      removes it from Venndra entirely.
+                    </p>
+                    <ConnectedAccountsSection />
+                  </section>
 
-      <section className="mt-10">
-        <h2 className="font-display text-lg font-semibold">Connected accounts</h2>
-        <p className="mt-1 text-sm text-ink/50">
-          The accounts Venndra reads calendars from. Connect another below, or disconnect one, which removes it from
-          Venndra entirely.
-        </p>
-        <ConnectedAccountsSection />
-      </section>
-
-      <section className="mt-10">
-        <h2 className="font-display text-lg font-semibold">Notifications</h2>
-        <p className="mt-1 text-sm text-ink/50">
-          Choose which activity emails you.
-        </p>
-        <div className="mt-3">
-          <NotificationSettingsForm initialPrefs={user.notificationPrefs} />
-        </div>
-      </section>
-
-      {/* Last on the page on purpose, but otherwise an ordinary section like
-          the four above it. Nothing here is part of routine
-          settings-tending, and both controls reach other people -- so they
-          sit past everything someone came to this page to actually do. That
-          ordering is the whole of the emphasis; it needs no box to say it
-          again. */}
-      <section className="mt-10">
-        <h2 className="font-display text-lg font-semibold">Account management</h2>
-        <p className="mt-1 text-sm text-ink/50">
-          Pause your account to stop being added to new events for a while, or delete it from Venndra entirely.
-        </p>
-        <AccountManagement initialPaused={user.pausedAt !== null} upcomingOrganizedCount={upcomingOrganizedCount} />
-      </section>
+                  <section className="mt-10">
+                    <h2 className="font-display text-lg font-semibold">Default search times</h2>
+                    <p className="mt-1 text-sm text-ink/50">
+                      Set your own default for the "Only look at" filter on new searches, instead of the app's
+                      built-in default (Mon–Fri, 6–10pm). Starting a search from a saved group still overrides this,
+                      same as today.
+                    </p>
+                    <div className="mt-3">
+                      <DefaultSearchTimesForm initialFilters={asWeeklyHours(user.defaultSearchFilters)} />
+                    </div>
+                  </section>
+                </>
+              ),
+            },
+            {
+              id: "notifications",
+              label: "Notifications",
+              panel: (
+                <div className="mt-6">
+                  <p className="text-sm text-ink/50">Choose which activity emails you.</p>
+                  <div className="mt-3">
+                    <NotificationSettingsForm initialPrefs={user.notificationPrefs} />
+                  </div>
+                </div>
+              ),
+            },
+            {
+              id: "account",
+              label: "Account",
+              panel: (
+                <div className="mt-6">
+                  <p className="text-sm text-ink/50">
+                    Pause your account to stop being added to new events for a while, or delete it from Venndra
+                    entirely.
+                  </p>
+                  <AccountManagement
+                    initialPaused={user.pausedAt !== null}
+                    upcomingOrganizedCount={upcomingOrganizedCount}
+                  />
+                </div>
+              ),
+            },
+          ]}
+        />
+      </div>
     </main>
   );
 }

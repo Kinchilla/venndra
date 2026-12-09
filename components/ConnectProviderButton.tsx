@@ -29,7 +29,7 @@ export default function ConnectProviderButton({ provider }: { provider: "google"
       onClick={() =>
         // Only overrides the prompt for this specific call -- first sign-in via
         // /login still uses each provider's own configured authorization params.
-        signIn(provider, { callbackUrl: "/settings" }, { prompt: PROMPTS[provider] })
+        signIn(provider, { callbackUrl: "/settings?tab=calendars" }, { prompt: PROMPTS[provider] })
       }
       className={buttonClass({ variant: "neutral" })}
     >

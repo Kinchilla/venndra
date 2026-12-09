@@ -38,7 +38,7 @@ export default async function ConnectCalendarBanner() {
           Google, Outlook and iCloud all work.
         </p>
       </div>
-      <Link href="/settings" className={buttonClass({ variant: "primary", className: "mt-3 inline-block shrink-0 sm:mt-0" })}>
+      <Link href="/settings?tab=calendars" className={buttonClass({ variant: "primary", className: "mt-3 inline-block shrink-0 sm:mt-0" })}>
         Connect a calendar
       </Link>
     </div>

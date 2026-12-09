@@ -9,11 +9,11 @@ import Button from "./Button";
 import SaveIndicator from "./SaveIndicator";
 
 /**
- * The two ways out, as the last section of /settings.
+ * The two ways out, as the Account tab of /settings.
  *
- * Renders the rows only -- the <section>, heading and blurb live in
- * app/settings/page.tsx alongside every other section's, which is what makes
- * this one look like Connected accounts rather than like a special case.
+ * Renders the rows only -- the blurb lives in app/settings/page.tsx alongside
+ * every other section's, which is what makes this one look like Connected
+ * accounts rather than like a special case.
  *
  * Getting there took two passes worth recording, because both were the same
  * mistake in different clothes. It began as a red box headed "Danger zone",
