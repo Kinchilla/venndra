@@ -1,6 +1,7 @@
 import { prisma } from "./prisma";
 import { displayName } from "./displayName";
 import { pausedInviteeMessage } from "./pause";
+import { sortByName } from "./sortByName";
 
 /**
  * Confirms every email in `emails` (other than the given user's own)
@@ -132,26 +133,37 @@ export async function loadFriendLists(userId: string): Promise<{
   pendingSent: FriendListEntry[];
   pendingReceived: FriendListEntry[];
 }> {
+  // Newest-first (#17) -- a request inbox, not a FIFO queue to work through.
+  // Only `pendingSent`/`pendingReceived` below actually rely on this order:
+  // `friends` is re-sorted alphabetically regardless.
   const [sent, received] = await Promise.all([
     prisma.friendship.findMany({
       where: { requesterId: userId },
       include: { addressee: { select: FRIEND_USER_SELECT } },
+      orderBy: { createdAt: "desc" },
     }),
     prisma.friendship.findMany({
       where: { addresseeId: userId },
       include: { requester: { select: FRIEND_USER_SELECT } },
+      orderBy: { createdAt: "desc" },
     }),
   ]);
 
+  const friends = [
+    ...sent
+      .filter((f) => f.status === "ACCEPTED")
+      .map((f) => ({ friendshipId: f.id, user: toFriendUser(f.addressee) })),
+    ...received
+      .filter((f) => f.status === "ACCEPTED")
+      .map((f) => ({ friendshipId: f.id, user: toFriendUser(f.requester) })),
+  ];
+
   return {
-    friends: [
-      ...sent
-        .filter((f) => f.status === "ACCEPTED")
-        .map((f) => ({ friendshipId: f.id, user: toFriendUser(f.addressee) })),
-      ...received
-        .filter((f) => f.status === "ACCEPTED")
-        .map((f) => ({ friendshipId: f.id, user: toFriendUser(f.requester) })),
-    ],
+    // Alphabetical by display name (#17), not by raw `User.name` -- an
+    // unnamed account still needs a sort key, and sorting by displayName()'s
+    // output (name, then email, then placeholder) means every account has
+    // one rather than special-casing null.
+    friends: sortByName(friends, (f) => displayName(f.user)),
     pendingSent: sent
       .filter((f) => f.status === "PENDING")
       .map((f) => ({ friendshipId: f.id, user: toFriendUser(f.addressee) })),

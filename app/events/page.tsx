@@ -41,10 +41,20 @@ export default async function EventsPage() {
   const now = new Date();
   const isPast = (e: any) => e.confirmedEnd !== null && e.confirmedEnd < now;
 
-  const confirmed = events.filter((e) => e.status === "CONFIRMED" && !isPast(e));
-  const past = events.filter((e) => e.status === "CONFIRMED" && isPast(e));
-  const inProgress = events.filter((e) => e.status === "SEARCHING");
-  const cancelled = events.filter((e) => e.status === "CANCELLED");
+  // Chronological, not alphabetical (#17) -- for events the meaningful axis
+  // is when, not what they're called. Each section sorts on whichever date
+  // actually orders it; the overall query's createdAt-desc order already
+  // gives SEARCHING and Cancelled the right order by construction, but
+  // Confirmed and Past need confirmedStart, sorted explicitly rather than
+  // relied on.
+  const confirmed = events
+    .filter((e) => e.status === "CONFIRMED" && !isPast(e))
+    .sort((a, b) => a.confirmedStart!.getTime() - b.confirmedStart!.getTime()); // soonest first
+  const past = events
+    .filter((e) => e.status === "CONFIRMED" && isPast(e))
+    .sort((a, b) => b.confirmedStart!.getTime() - a.confirmedStart!.getTime()); // most recent first
+  const inProgress = events.filter((e) => e.status === "SEARCHING"); // createdAt desc, from the query
+  const cancelled = events.filter((e) => e.status === "CANCELLED"); // createdAt desc, from the query
 
   return (
     <main className="mx-auto max-w-3xl px-6 py-12">

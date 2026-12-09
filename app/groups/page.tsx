@@ -3,6 +3,7 @@ import Link from "next/link";
 import { prisma } from "../../lib/prisma";
 import { buttonClass } from "../../lib/buttonStyles";
 import { asWeeklyHours } from "../../lib/searchWindow";
+import { sortByName } from "../../lib/sortByName";
 import BackButton from "../../components/BackButton";
 import GroupChip from "../../components/GroupChip";
 import Paginated from "../../components/Paginated";
@@ -15,10 +16,12 @@ export default async function GroupsPage() {
   if (!sessionUser) redirect("/login");
   const userId = sessionUser.id;
 
-  const groups = await prisma.savedGroup.findMany({
+  const unsortedGroups = await prisma.savedGroup.findMany({
     where: { userId },
-    orderBy: { createdAt: "desc" },
   });
+  // Alphabetical by the group's own name (#17) -- see lib/sortByName for why
+  // this runs in memory rather than as a Prisma `orderBy`.
+  const groups = sortByName(unsortedGroups, (g) => g.name);
 
   const allEmails = [...new Set(groups.flatMap((g) => g.emails))];
   const users = allEmails.length
