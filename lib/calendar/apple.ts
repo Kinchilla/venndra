@@ -5,6 +5,7 @@ import ICAL from "ical.js";
 import { decrypt } from "../crypto";
 import { prisma } from "../prisma";
 import type { BusyInterval, CalendarListing } from "./google";
+import { allDayInterval } from "./allDay";
 
 /**
  * Apple/iCloud has no OAuth API for third-party calendar access. The only
@@ -46,7 +47,8 @@ export async function getAppleBusyIntervals(
   connectedCalendarId: string,
   calendarUrls: string[],
   timeMin: Date,
-  timeMax: Date
+  timeMax: Date,
+  ownerTimezone: string
 ): Promise<BusyInterval[]> {
   const client = await getDavClient(connectedCalendarId);
   const allCalendars = await client.fetchCalendars();
@@ -76,11 +78,14 @@ export async function getAppleBusyIntervals(
           const transp = vevent.getFirstPropertyValue("transp");
           if (transp === "TRANSPARENT") continue;
 
-          intervals.push({
-            start: event.startDate.toJSDate(),
-            end: event.endDate.toJSDate(),
-            tentative: status === "TENTATIVE",
-          });
+          // A DATE-valued (all-day) start has no time or zone, and toJSDate()
+          // would place it at midnight in the *server's* zone -- UTC on
+          // Vercel -- rather than the owner's (issue #51).
+          const span = event.startDate.isDate
+            ? allDayInterval(event.startDate.toString(), event.endDate?.isDate ? event.endDate.toString() : null, ownerTimezone)
+            : { start: event.startDate.toJSDate(), end: event.endDate.toJSDate() };
+
+          intervals.push({ ...span, tentative: status === "TENTATIVE" });
         }
       } catch {
         // Skip anything we can't parse rather than failing the whole query.

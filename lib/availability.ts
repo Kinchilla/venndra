@@ -21,6 +21,11 @@ export type { Slot, ParticipantAvailability } from "./availabilitySlots";
 
 /** Fetches merged busy intervals across every calendar a user has opted in for availability checking. */
 async function getUserBusyIntervals(userId: string, from: Date, to: Date): Promise<{ intervals: BusyInterval[]; hasError: boolean }> {
+  // The calendar OWNER's zone, not the event creator's: it decides where an
+  // all-day event's midnight falls (issue #51).
+  const owner = await prisma.user.findUnique({ where: { id: userId }, select: { timezone: true } });
+  const ownerTimezone = owner?.timezone ?? "America/Denver";
+
   const connectedCalendars = await prisma.connectedCalendar.findMany({
     where: { userId, isEnabled: true },
     include: { sources: { where: { checkAvailability: true } } },
@@ -33,13 +38,13 @@ async function getUserBusyIntervals(userId: string, from: Date, to: Date): Promi
 
       try {
         if (cal.provider === "GOOGLE" && cal.nextAuthAccountId) {
-          return await getGoogleBusyIntervals(cal.nextAuthAccountId, calendarIds, from, to);
+          return await getGoogleBusyIntervals(cal.nextAuthAccountId, calendarIds, from, to, ownerTimezone);
         }
         if (cal.provider === "MICROSOFT" && cal.nextAuthAccountId) {
-          return await getMicrosoftBusyIntervals(cal.nextAuthAccountId, calendarIds, from, to);
+          return await getMicrosoftBusyIntervals(cal.nextAuthAccountId, calendarIds, from, to, ownerTimezone);
         }
         if (cal.provider === "APPLE_CALDAV") {
-          const intervals = await getAppleBusyIntervals(cal.id, calendarIds, from, to);
+          const intervals = await getAppleBusyIntervals(cal.id, calendarIds, from, to, ownerTimezone);
           return { intervals, hasError: false };
         }
         return { intervals: [], hasError: false };

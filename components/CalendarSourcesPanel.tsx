@@ -155,7 +155,7 @@ export default function CalendarSourcesPanel() {
           <tr className="border-b border-line text-left text-xs font-normal text-ink/50">
             <th className="py-2 pr-2 font-normal">Calendar</th>
             <th className="w-36 py-2 px-2 text-center font-normal">Count toward availability</th>
-            <th className="w-32 py-2 pl-2 text-center font-normal">Save new events here</th>
+            <th className="w-32 py-2 pl-2 text-center font-normal">Save events you organize here</th>
           </tr>
         </thead>
         <tbody>
@@ -212,6 +212,15 @@ export default function CalendarSourcesPanel() {
       <p className="mt-3 text-xs text-ink/40">
         Unchecked calendars are ignored when Venndra checks your availability — handy for things like a shared
         "US Holidays" calendar that shouldn't block a hangout.
+      </p>
+      {/* Issue #57: the radio above only governs events you organize. Venndra
+          never writes into an invitee's calendars; the organizer's provider
+          sends them an invitation, and Google/Outlook always deliver those to
+          the account's default calendar. There's no API to change where an
+          invite lands, so say where to look instead. */}
+      <p className="mt-1.5 text-xs text-ink/40">
+        When someone else organizes an event with you, it arrives as a Google or Outlook invitation, which always lands
+        on your default calendar (in Google, the one named after your email address), not the one picked above.
       </p>
       {rows.some((r) => r.account.provider === "APPLE_CALDAV") && (
         <p className="mt-1.5 text-xs text-ink/40">

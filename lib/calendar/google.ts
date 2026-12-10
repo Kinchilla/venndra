@@ -1,6 +1,7 @@
 import { google } from "googleapis";
 import { prisma } from "../prisma";
 import { logCalendarFailure, noteDeadGrant } from "./authHealth";
+import { allDayInterval } from "./allDay";
 
 /**
  * Builds an authenticated Google client for a given internal Account.id,
@@ -111,12 +112,16 @@ export async function listGoogleCalendars(accountId: string): Promise<CalendarLi
  * freebusy.query) because freebusy only returns merged "busy" blocks with
  * no tentative/confirmed distinction, and because freebusy.query cannot be
  * restricted to a specific subset of a user's own calendars.
+ *
+ * `ownerTimezone` is the calendar owner's own User.timezone, used to place
+ * all-day events (which Google gives as bare dates) -- see allDayInterval.
  */
 export async function getGoogleBusyIntervals(
   accountId: string,
   calendarIds: string[],
   timeMin: Date,
-  timeMax: Date
+  timeMax: Date,
+  ownerTimezone: string
 ): Promise<{ intervals: BusyInterval[]; hasError: boolean }> {
   const { calendar, flushTokenWrites } = await getGoogleClient(accountId);
   try {
@@ -137,7 +142,19 @@ export async function getGoogleBusyIntervals(
           for (const event of res.data.items ?? []) {
             if (event.status === "cancelled") continue;
             if (event.transparency === "transparent") continue; // marked "free" by the user
-            if (!event.start?.dateTime || !event.end?.dateTime) continue; // skip all-day events
+
+            // Timed events carry instants; all-day events carry civil dates
+            // ("2026-08-20") with an exclusive end. These used to be skipped
+            // outright, so a Busy all-day event left its owner looking free
+            // (issue #51).
+            let span: { start: Date; end: Date };
+            if (event.start?.dateTime && event.end?.dateTime) {
+              span = { start: new Date(event.start.dateTime), end: new Date(event.end.dateTime) };
+            } else if (event.start?.date) {
+              span = allDayInterval(event.start.date, event.end?.date, ownerTimezone);
+            } else {
+              continue;
+            }
 
             // If this calendar's owner is an INVITEE on the event (rather than
             // its sole owner), their own RSVP -- not the event's overall
@@ -154,11 +171,7 @@ export async function getGoogleBusyIntervals(
               tentative = selfAttendee.responseStatus === "tentative";
             }
 
-            intervals.push({
-              start: new Date(event.start.dateTime),
-              end: new Date(event.end.dateTime),
-              tentative,
-            });
+            intervals.push({ ...span, tentative });
           }
           return intervals;
         } catch (err) {

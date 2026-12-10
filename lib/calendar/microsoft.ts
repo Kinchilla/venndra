@@ -2,6 +2,7 @@ import { Client } from "@microsoft/microsoft-graph-client";
 import { prisma } from "../prisma";
 import { DeadGrantError, markAccountAuthFailed } from "./authHealth";
 import type { BusyInterval, CalendarListing } from "./google";
+import { allDayInterval } from "./allDay";
 
 async function getValidAccessToken(accountId: string): Promise<string> {
   const account = await prisma.account.findUnique({ where: { id: accountId } });
@@ -77,12 +78,18 @@ export async function listMicrosoftCalendars(accountId: string): Promise<Calenda
  * against the account's default mailbox calendar and can't be scoped to a
  * specific subset of a user's own calendars. calendarView conveniently
  * exposes `showAs` per event, which already distinguishes tentative.
+ *
+ * All-day events come back as midnight-to-midnight in whatever zone the
+ * Prefer header asks for -- UTC here -- so taken literally a Denver user's
+ * all-day Tuesday blocked Monday 6pm to Tuesday 6pm. For those, only the date
+ * part is kept and re-placed in the owner's own timezone (issue #51).
  */
 export async function getMicrosoftBusyIntervals(
   accountId: string,
   calendarIds: string[],
   timeMin: Date,
-  timeMax: Date
+  timeMax: Date,
+  ownerTimezone: string
 ): Promise<{ intervals: BusyInterval[]; hasError: boolean }> {
   const client = await getGraphClient(accountId);
   let hasError = false;
@@ -100,8 +107,9 @@ export async function getMicrosoftBusyIntervals(
         return (res.value ?? [])
           .filter((e: any) => e.showAs === "busy" || e.showAs === "tentative" || e.showAs === "oof")
           .map((e: any) => ({
-            start: new Date(e.start.dateTime + "Z"),
-            end: new Date(e.end.dateTime + "Z"),
+            ...(e.isAllDay
+              ? allDayInterval(e.start.dateTime.slice(0, 10), e.end.dateTime.slice(0, 10), ownerTimezone)
+              : { start: new Date(e.start.dateTime + "Z"), end: new Date(e.end.dateTime + "Z") }),
             tentative: e.showAs === "tentative",
           }));
       } catch (err) {
