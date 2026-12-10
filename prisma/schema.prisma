@@ -376,28 +376,26 @@ model EventVote {
   participant   EventParticipant @relation(fields: [participantId], references: [id], onDelete: Cascade)
 
   slotStart DateTime
-  // Where the voted range ends. Groundwork for availability windows
-  // (lib/availabilityWindows.ts): a window is recalculated from live
-  // calendars, so a vote records the range the voter saw and
-  // lib/voteMatching.ts works out which current window it lands in.
+  // Where the voted range ends. A vote records the time range the voter
+  // saw -- an availability window (lib/availabilityWindows.ts) is
+  // recalculated from live calendars, so it can't be pointed at -- and
+  // lib/voteMatching.ts works out which current window each vote lands in.
+  // A vote from the slot page is a range exactly one event long.
   //
-  // Optional for now, as the EXPAND half of expand-then-contract. The
-  // migration that added it filled it in as slotStart + Event.durationMin
-  // for every existing vote -- exactly the slot each one was cast for --
-  // and the ballot route writes it the same way. Code still running from
-  // before that deploy writes votes without it, so the CONTRACT migration
-  // (shipped with the windows UI) must repeat that backfill before making
-  // it required, and is also where the unique key below becomes
-  // [participantId, slotStart, slotEnd]: two windows can start at the same
-  // moment ("everyone 1-4pm" and "without Eli 1-8pm"), and the current key
-  // would stop anyone voting for both. Until windows ship, every vote is
-  // still one slot per start, so the current key is still true.
-  slotEnd   DateTime?
+  // Added optional (migration add_vote_slot_end, the EXPAND half) and made
+  // required by make_vote_slot_end_required (the CONTRACT half), which
+  // repeated the backfill first -- slotStart + Event.durationMin -- for any
+  // vote written by code from before the column existed.
+  slotEnd   DateTime
   rank      Int // 1 = first choice, 2 = second choice, etc.
 
   createdAt DateTime @default(now())
 
-  @@unique([participantId, slotStart]) // can't vote for the same slot twice
+  // Can't vote for the same RANGE twice. Was [participantId, slotStart]
+  // until the contract migration: two windows can start at the same moment
+  // ("everyone 1-4pm" and "without Eli 1-8pm"), and keying on the start
+  // alone stopped anyone voting for both.
+  @@unique([participantId, slotStart, slotEnd])
   @@unique([participantId, rank]) // can't have two different slots at the same rank
 }
 

@@ -60,11 +60,6 @@ export async function GET(_req: NextRequest, props: { params: Promise<{ id: stri
     voters: voters.sort((a, b) => a.rank - b.rank),
   }));
 
-  // A vote's range. slotEnd is optional until the contract migration; a
-  // missing one is the one-slot range the backfill would have written.
-  const endOf = (v: { slotStart: Date; slotEnd: Date | null }) =>
-    v.slotEnd ?? new Date(v.slotStart.getTime() + event.durationMin * 60_000);
-
   return NextResponse.json({
     votingEnabled: event.votingEnabled,
     votingMode: event.votingMode,
@@ -80,11 +75,11 @@ export async function GET(_req: NextRequest, props: { params: Promise<{ id: stri
     votes: allVotes.map((v) => ({
       email: v.participant.email,
       start: v.slotStart.toISOString(),
-      end: endOf(v).toISOString(),
+      end: v.slotEnd.toISOString(),
       rank: v.rank,
       points: pointsFor(v.rank),
     })),
-    myBallot: myVotes.map((v) => ({ start: v.slotStart.toISOString(), end: endOf(v).toISOString(), rank: v.rank })),
+    myBallot: myVotes.map((v) => ({ start: v.slotStart.toISOString(), end: v.slotEnd.toISOString(), rank: v.rank })),
   });
 }
 
@@ -145,14 +140,12 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
     }
   }
 
-  // Compared by START alone, not by range: the database's unique key is still
-  // (participant, slotStart) until the contract migration moves it to
-  // (participant, slotStart, slotEnd). Two ranges sharing a start would pass a
-  // range comparison and then fail that key with a 500. Until then, this
-  // also means "everyone 1-4pm" and "without Eli 1-8pm" can't both be on one
-  // ballot -- the contract migration ships with the windows UI to lift that.
-  if (new Set(picks.map((p) => p.start.getTime())).size !== picks.length) {
-    return NextResponse.json({ error: "Each slot can only appear once in your ballot" }, { status: 400 });
+  // Compared by whole RANGE, matching EventVote's unique key
+  // (participant, slotStart, slotEnd). Two picks may share a start --
+  // "everyone 1-4pm" and "without Eli 1-8pm" -- but not be the same range,
+  // which would fail that key with a 500 instead of this message.
+  if (new Set(picks.map((p) => `${p.start.getTime()}|${p.end.getTime()}`)).size !== picks.length) {
+    return NextResponse.json({ error: "Each time can only appear once in your ballot" }, { status: 400 });
   }
 
   // Replace the whole ballot atomically -- simpler and safer than trying
@@ -165,10 +158,8 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
           eventId: event.id,
           participantId: myParticipant.id,
           slotStart: start,
-          // Always written, so no vote saved from here on needs the contract
-          // migration's repeat backfill. For a slot pick it's start +
-          // duration, the same rule the add_vote_slot_end migration used.
-          // See EventVote.slotEnd in schema.prisma.
+          // Required since the contract migration. For a slot pick it's start +
+          // duration -- a slot is a range exactly one event long.
           slotEnd: end,
           rank: index + 1,
         },

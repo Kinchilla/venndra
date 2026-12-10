@@ -180,6 +180,14 @@ export default function WindowResults({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sortMode, setSortMode] = useState<SortMode>("most");
   const [selected, setSelected] = useState<string | null>(null);
+  /**
+   * The "my votes" filter: null when off; when on, the days that had one of
+   * my votes at the moment it was switched on. Remembered rather than worked
+   * out live, so removing a vote while editing doesn't make that day -- and
+   * the panel you're using -- vanish from under you. Days voted on since are
+   * shown too. Switching it off and on again picks up the current set.
+   */
+  const [myDaysOnly, setMyDaysOnly] = useState<Set<string> | null>(null);
 
   const [votes, setVotes] = useState<WireVote[]>([]);
   /** The signed-in person's ballot as stored, best rank first. */
@@ -332,20 +340,6 @@ export default function WindowResults({
       return;
     }
     if (entries.length >= voteTopX) return; // at the limit; the button says so
-    // Until the contract migration, the database allows one vote per START
-    // time (EventVote's unique key is still participant + slotStart), so
-    // "everyone 8am-2:30pm" and "without Eli 8am-8pm" can't both be picked.
-    // Caught here so the message talks about windows; the route would
-    // otherwise refuse it in slot terms.
-    const clash = entries.find((e) => e.range.start === w.start);
-    if (clash) {
-      voteSave
-        .start(key)
-        .fail(
-          `You've already picked a window starting at ${formatTime(w.start, timeFormat)}. For now, only one of them can be on your ballot — remove that vote to pick this one.`
-        );
-      return;
-    }
     saveBallot([...entries.map((e) => e.range), { start: w.start, end: w.end }], key, "Couldn't save that vote.");
   }
 
@@ -415,6 +409,10 @@ export default function WindowResults({
   // availability check (which reads everyone's calendars), and until it
   // answers there are no windows -- so every pick would briefly look like it
   // no longer fits anywhere, then the notice would vanish.
+  // Days holding a window that one of my votes counts toward.
+  const votedDays = new Set([...myRankByWindow.keys()].flatMap((i) => (windows[i] ? [windows[i].day] : [])));
+  const shownDays = myDaysOnly ? days.filter((d) => myDaysOnly.has(d.day) || votedDays.has(d.day)) : days;
+
   const unavailable = data
     ? entries.map((e, i) => ({ ...e, index: i })).filter((e) => e.status === "unavailable")
     : [];
@@ -448,6 +446,18 @@ export default function WindowResults({
               earliest
             </button>
           </div>
+          {votingEnabled && canVote && (
+            <div className="flex rounded-full border border-line p-0.5">
+              <button
+                onClick={() => setMyDaysOnly((prev) => (prev ? null : new Set(votedDays)))}
+                aria-pressed={myDaysOnly !== null}
+                title="Only show days you've voted on"
+                className={`rounded-full px-2.5 py-1 ${myDaysOnly ? "bg-teal text-white" : ""}`}
+              >
+                {myDaysOnly ? "✓ " : ""}my votes
+              </button>
+            </div>
+          )}
           <div className="flex rounded-full border border-line p-0.5">
             {(["12h", "24h"] as const).map((f) => (
               <button
@@ -466,6 +476,14 @@ export default function WindowResults({
       {loadError && <p className="text-sm text-red-600">{loadError}</p>}
       {!loading && !loadError && days.length === 0 && (
         <p className="text-sm text-ink/50">Nothing left to search — try widening the search window or filters.</p>
+      )}
+      {!loading && !loadError && days.length > 0 && shownDays.length === 0 && (
+        <p className="text-sm text-ink/50">
+          You haven&apos;t voted for any times yet.{" "}
+          <button onClick={() => setMyDaysOnly(null)} className="text-teal hover:underline">
+            Show all days
+          </button>
+        </p>
       )}
 
       {votingEnabled && unavailable.length > 0 && (
@@ -504,11 +522,11 @@ export default function WindowResults({
       )}
 
       <div className="grid gap-3">
-        {days.map((d, di) => {
+        {shownDays.map((d, di) => {
           const min = data?.minAttendees ?? null;
           const tier = tierOf(d, maxFree, min);
-          const newTier = sortMode === "most" && (di === 0 || tierOf(days[di - 1], maxFree, min).label !== tier.label);
-          const tierSize = days.filter((x) => tierOf(x, maxFree, min).label === tier.label).length;
+          const newTier = sortMode === "most" && (di === 0 || tierOf(shownDays[di - 1], maxFree, min).label !== tier.label);
+          const tierSize = shownDays.filter((x) => tierOf(x, maxFree, min).label === tier.label).length;
           return (
           <div key={d.day} className={newTier && di > 0 ? "mt-6" : ""}>
           {/* A section heading, not a label: sans (the day titles are serif),
@@ -848,8 +866,12 @@ function WindowPanel({
         {votingEnabled && canVote && !(ranked && voted) && (
           <button
             onClick={onToggleVote}
-            className={`rounded-full border px-4 py-2 text-sm font-medium transition-colors ${
-              voted ? "border-teal bg-teal text-white" : "border-line text-ink/70 hover:border-teal"
+            // Greyed out at the vote limit, with the explanation beside it --
+            // as on the slot page. A vote already cast stays clickable, since
+            // removing it is how you free one up.
+            disabled={atLimit}
+            className={`rounded-full border px-4 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+              voted ? "border-teal bg-teal text-white" : "border-line text-ink/70 enabled:hover:border-teal"
             }`}
           >
             {voted ? "✓ Voted" : "Vote"}
