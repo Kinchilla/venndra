@@ -26,7 +26,7 @@ export async function GET(_req: NextRequest, props: { params: Promise<{ id: stri
     return NextResponse.json({ error: "You're checking this too frequently — wait a moment and try again." }, { status: 429 });
   }
 
-  let slots = await computeGroupAvailability({
+  const computed = await computeGroupAvailability({
     creatorTimezone: event.timezone,
     filters: asWeeklyHours(event.filters) ?? {},
     durationMin: event.durationMin,
@@ -38,8 +38,10 @@ export async function GET(_req: NextRequest, props: { params: Promise<{ id: stri
       userId: p.userId,
       status: p.status,
     })),
+    minGroupSize: event.minAttendees ?? undefined,
   });
 
+  let slots = computed.slots;
   if (event.minAttendees) {
     slots = slots.filter((s) => s.availableCount >= event.minAttendees!);
   }
@@ -60,6 +62,30 @@ export async function GET(_req: NextRequest, props: { params: Promise<{ id: stri
       availableCount: s.availableCount,
       totalConnected: s.totalConnected,
       participants: s.participants,
+    })),
+    // The availability-windows view of the same data, added alongside
+    // `slots` rather than replacing it: an app-wide switch chooses which UI
+    // renders, and the slot UI must keep working until windows have proven
+    // themselves. Already filtered by minAttendees (as a minimum group size).
+    // `day` is the creator's calendar date, "2026-12-12".
+    windows: computed.windows.map((w) => ({
+      day: w.day.toISOString().slice(0, 10),
+      start: w.start.toISOString(),
+      end: w.end.toISOString(),
+      free: w.free,
+      absent: w.absent.map((a) => ({
+        ...a,
+        conflicts: a.conflicts.map((c) => ({ start: c.start.toISOString(), end: c.end.toISOString(), tentative: c.tentative })),
+      })),
+      totalConnected: w.totalConnected,
+    })),
+    // One per search range, including ranges with no windows: the edges and
+    // shading of each strip in the windows UI.
+    timelines: computed.timelines.map((t) => ({
+      day: t.day.toISOString().slice(0, 10),
+      start: t.start.toISOString(),
+      end: t.end.toISOString(),
+      segments: t.segments.map((s) => ({ start: s.start.toISOString(), end: s.end.toISOString(), free: s.free })),
     })),
   });
 }

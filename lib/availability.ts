@@ -5,6 +5,7 @@ import { getAppleBusyIntervals } from "./calendar/apple";
 import { logCalendarFailure } from "./calendar/authHealth";
 import type { BusyInterval } from "./calendar/google";
 import { buildSlots, searchDays, type Slot, type WeeklyHours, type SlotParticipant } from "./availabilitySlots";
+import { buildRangeTimelines, buildWindows, type AvailabilityWindow, type RangeTimeline } from "./availabilityWindows";
 
 /**
  * The imperative shell around lib/availabilitySlots.
@@ -18,6 +19,7 @@ import { buildSlots, searchDays, type Slot, type WeeklyHours, type SlotParticipa
  * one caller, app/api/events/[id]/availability, needed no edit.
  */
 export type { Slot, ParticipantAvailability } from "./availabilitySlots";
+export type { AvailabilityWindow, RangeTimeline } from "./availabilityWindows";
 
 /** Fetches merged busy intervals across every calendar a user has opted in for availability checking. */
 async function getUserBusyIntervals(userId: string, from: Date, to: Date): Promise<{ intervals: BusyInterval[]; hasError: boolean }> {
@@ -67,6 +69,12 @@ async function getUserBusyIntervals(userId: string, from: Date, to: Date): Promi
  * intervals. Slots are NOT pre-filtered by how many people are free -- that
  * ranking is the caller's business.
  *
+ * Also returns the availability-windows view of the same data -- windows,
+ * and a free-count timeline for each search range -- built from the SAME
+ * fetched busy intervals. The calendar reads are the slow, rate-limited part,
+ * so both views come from one fetch. Slots stay in the result for as long as
+ * the app-wide switch between the two UIs exists (see lib/availabilityWindows).
+ *
  * Fetches, then delegates. `now` is captured once and used for both halves,
  * so the window the busy intervals were fetched for and the cutoff that skips
  * past slots refer to the same instant rather than drifting apart by however
@@ -79,7 +87,9 @@ export async function computeGroupAvailability(params: {
   searchStart: Date;
   searchEnd: Date;
   participants: SlotParticipant[];
-}): Promise<Slot[]> {
+  /** Passed to buildWindows. Slots are filtered by the caller instead, as before. */
+  minGroupSize?: number;
+}): Promise<{ slots: Slot[]; windows: AvailabilityWindow[]; timelines: RangeTimeline[] }> {
   const { participants, creatorTimezone, searchStart, searchEnd } = params;
 
   const now = new Date();
@@ -112,5 +122,10 @@ export async function computeGroupAvailability(params: {
     })
   );
 
-  return buildSlots({ ...params, busyByEmail, errorByEmail, now });
+  const inputs = { ...params, busyByEmail, errorByEmail, now };
+  return {
+    slots: buildSlots(inputs),
+    windows: buildWindows(inputs),
+    timelines: buildRangeTimelines(inputs),
+  };
 }

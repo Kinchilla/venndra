@@ -97,28 +97,29 @@ export type AvailabilityWindow = {
 
 type Snapped = { start: number; end: number };
 
-export function buildWindows(params: {
+/** The inputs buildWindows and buildRangeTimelines share. */
+type AvailabilityInputs = {
   creatorTimezone: string;
   filters: WeeklyHours;
-  durationMin: number;
   searchStart: Date;
   searchEnd: Date;
   participants: SlotParticipant[];
   busyByEmail: Map<string, BusyInterval[]>;
   errorByEmail: Map<string, boolean>;
   now: Date;
-  /** Drop windows whose group is smaller than this. Defaults to 1: a window needs somebody. */
-  minGroupSize?: number;
-}): AvailabilityWindow[] {
-  const { durationMin, participants, busyByEmail, errorByEmail, now } = params;
-  const durationMs = durationMin * 60_000;
-  const minGroupSize = Math.max(1, params.minGroupSize ?? 1);
+};
 
-  const isConnected = (p: SlotParticipant) => p.status === "CONNECTED" && !!p.userId;
-  const totalConnected = participants.filter(isConnected).length;
+const isConnected = (p: SlotParticipant) => p.status === "CONNECTED" && !!p.userId;
 
-  // The only people who can ever be in a group: connected, and readable.
-  const eligible = participants.filter((p) => isConnected(p) && !errorByEmail.get(p.email));
+/**
+ * The setup both functions below share, so a window and the strip it's drawn
+ * on can never disagree about who counts as free or where the grid falls.
+ */
+function prepare(params: AvailabilityInputs) {
+  const { participants, busyByEmail, errorByEmail, now } = params;
+
+  // The only people who can ever be free: connected, and readable.
+  const eligible = participants.filter((p) => isConnected(p) && !params.errorByEmail.get(p.email));
 
   // Busy intervals widened outwards to the grid, once, up front. Zero-length
   // and inverted intervals are dropped: they can't overlap anything, and an
@@ -137,11 +138,40 @@ export function buildWindows(params: {
   const freeThroughout = (email: string, a: number, b: number) =>
     !snappedByEmail.get(email)!.some((s) => s.start < b && a < s.end);
 
+  // Each search range with its usable span: nothing before now, edges
+  // rounded inwards to the grid. `hi <= lo` means nothing of it is left.
+  const ranges = searchRanges(params).map((range) => ({
+    ...range,
+    lo: ceilQ(Math.max(range.start.getTime(), now.getTime())),
+    hi: floorQ(range.end.getTime()),
+  }));
+
+  return {
+    eligible,
+    snappedByEmail,
+    freeThroughout,
+    ranges,
+    totalConnected: participants.filter(isConnected).length,
+    errorByEmail,
+  };
+}
+
+export function buildWindows(
+  params: AvailabilityInputs & {
+    durationMin: number;
+    /** Drop windows whose group is smaller than this. Defaults to 1: a window needs somebody. */
+    minGroupSize?: number;
+  }
+): AvailabilityWindow[] {
+  const { durationMin, participants, busyByEmail, errorByEmail } = params;
+  const durationMs = durationMin * 60_000;
+  const minGroupSize = Math.max(1, params.minGroupSize ?? 1);
+  const { eligible, snappedByEmail, freeThroughout, ranges, totalConnected } = prepare(params);
+
   const windows: AvailabilityWindow[] = [];
 
-  for (const range of searchRanges(params)) {
-    const lo = ceilQ(Math.max(range.start.getTime(), now.getTime()));
-    const hi = floorQ(range.end.getTime());
+  for (const range of ranges) {
+    const { lo, hi } = range;
     const seen = new Set<string>();
 
     for (let t = lo; t + durationMs <= hi; t += QUARTER_MS) {
@@ -172,7 +202,7 @@ export function buildWindows(params: {
         free: group.map((p) => ({ email: p.email, name: p.name })),
         absent: participants
           .filter((p) => !groupEmails.has(p.email))
-          .map((p) => absentee(p, start, end, busyByEmail, errorByEmail, isConnected)),
+          .map((p) => absentee(p, start, end, busyByEmail, errorByEmail)),
         totalConnected,
       });
     }
@@ -193,8 +223,7 @@ function absentee(
   start: number,
   end: number,
   busyByEmail: Map<string, BusyInterval[]>,
-  errorByEmail: Map<string, boolean>,
-  isConnected: (p: SlotParticipant) => boolean
+  errorByEmail: Map<string, boolean>
 ): WindowAbsentee {
   if (!isConnected(p)) return { email: p.email, name: null, status: "unknown", conflicts: [] };
   if (errorByEmail.get(p.email)) return { email: p.email, name: p.name, status: "error", conflicts: [] };
@@ -218,4 +247,67 @@ function absentee(
     status: conflicts.some((c) => !c.tentative) ? "busy" : "tentative",
     conflicts,
   };
+}
+
+export type RangeTimeline = {
+  /** The calendar day this range belongs to, as searchDays' noon-UTC anchor. */
+  day: Date;
+  /** The range as searched -- the strip's edges. Not rounded, not clipped to now. */
+  start: Date;
+  end: Date;
+  /**
+   * How many people are free over each stretch of the range, as consecutive
+   * segments with no gaps, merged where the count doesn't change. Covers only
+   * the usable part -- from now (rounded up to the quarter hour) to the end
+   * (rounded down) -- so a strip for today can grey out what has passed.
+   * Empty once nothing of the range is left.
+   */
+  segments: { start: Date; end: Date; free: number }[];
+};
+
+/**
+ * The data behind each day's strip in the windows UI: every search range,
+ * with how many people are free across it.
+ *
+ * Needed alongside buildWindows rather than derived from its output, because
+ * windows are pruned: a stretch where only a hidden group is free has no
+ * window left to read its count from. And returned for EVERY range, even one
+ * with no windows at all, so the UI can show a searched day as empty rather
+ * than leaving it out.
+ *
+ * "Free" and the 15-minute grid mean exactly what they mean in buildWindows
+ * -- they share prepare() -- so a window's edges always land on a change in
+ * the strip's shading.
+ */
+export function buildRangeTimelines(params: AvailabilityInputs): RangeTimeline[] {
+  const { eligible, snappedByEmail, freeThroughout, ranges } = prepare(params);
+
+  return ranges.map((range) => {
+    const { lo, hi } = range;
+    const segments: RangeTimeline["segments"] = [];
+
+    if (hi > lo) {
+      // Everyone's free/busy can only change at a busy edge, so those (inside
+      // the range) plus the range's own ends are the only places to cut.
+      const cuts = new Set<number>([lo, hi]);
+      for (const p of eligible) {
+        for (const s of snappedByEmail.get(p.email)!) {
+          if (s.start > lo && s.start < hi) cuts.add(s.start);
+          if (s.end > lo && s.end < hi) cuts.add(s.end);
+        }
+      }
+      const points = [...cuts].sort((a, b) => a - b);
+
+      for (let i = 0; i < points.length - 1; i++) {
+        const a = points[i];
+        const b = points[i + 1];
+        const free = eligible.filter((p) => freeThroughout(p.email, a, b)).length;
+        const last = segments[segments.length - 1];
+        if (last && last.free === free) last.end = new Date(b);
+        else segments.push({ start: new Date(a), end: new Date(b), free });
+      }
+    }
+
+    return { day: range.day, start: range.start, end: range.end, segments };
+  });
 }

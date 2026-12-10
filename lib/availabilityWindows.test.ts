@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { fromZonedTime } from "date-fns-tz";
-import { buildWindows, type AvailabilityWindow } from "./availabilityWindows";
+import { buildRangeTimelines, buildWindows, type AvailabilityWindow, type RangeTimeline } from "./availabilityWindows";
 import type { SlotParticipant, WeeklyHours } from "./availabilitySlots";
 import type { BusyInterval } from "./calendar/google";
 
@@ -360,9 +360,108 @@ describe("properties, against random calendars", () => {
         expect(covered, `start ${new Date(t).toISOString()} (best: ${b}) has no window`).toBe(true);
       }
 
+      // Timelines: the count over every quarter hour matches brute force,
+      // and segments tile the range with no gaps.
+      const [tl] = buildRangeTimelines({
+        creatorTimezone: "UTC",
+        filters: { sat: [["10:00", "20:00"]] } as WeeklyHours,
+        searchStart: SATURDAY,
+        searchEnd: SATURDAY,
+        participants: people,
+        busyByEmail,
+        errorByEmail: new Map(),
+        now: LONG_AGO,
+      });
+      expect(tl.segments[0].start.getTime()).toBe(RANGE_START);
+      expect(tl.segments[tl.segments.length - 1].end.getTime()).toBe(RANGE_END);
+      for (let i = 1; i < tl.segments.length; i++) {
+        expect(tl.segments[i].start.getTime()).toBe(tl.segments[i - 1].end.getTime());
+        expect(tl.segments[i].free).not.toBe(tl.segments[i - 1].free); // merged
+      }
+      for (let t = RANGE_START; t < RANGE_END; t += Q) {
+        const seg = tl.segments.find((x) => x.start.getTime() <= t && t < x.end.getTime())!;
+        expect(seg.free, new Date(t).toISOString()).toBe(people.filter((p) => freeOn(p.email, t, t + Q)).length);
+      }
+
       // No duplicates.
       const keys = windows.map((w) => `${groupOf(w)}|${w.start.getTime()}|${w.end.getTime()}`);
       expect(new Set(keys).size).toBe(keys.length);
     });
   }
+});
+
+describe("buildRangeTimelines", () => {
+  function timelines(over: Partial<Parameters<typeof buildRangeTimelines>[0]> = {}) {
+    return buildRangeTimelines({
+      creatorTimezone: "UTC",
+      filters: { sat: [["10:00", "20:00"]] } as WeeklyHours,
+      searchStart: SATURDAY,
+      searchEnd: SATURDAY,
+      participants: [connected("a@x.com")],
+      busyByEmail: new Map(),
+      errorByEmail: new Map(),
+      now: LONG_AGO,
+      ...over,
+    });
+  }
+  const segs = (t: RangeTimeline) => t.segments.map((s) => `${hhmm(s.start)}-${hhmm(s.end)} ${s.free}`);
+
+  it("shades the design's Saturday the way the mockup does", () => {
+    const [t] = timelines({
+      participants: ["ana", "ben", "cal", "dev", "eli"].map((n) => connected(`${n}@x.com`, n)),
+      busyByEmail: new Map([
+        ["dev@x.com", [busy("08:00", "13:00")]],
+        ["eli@x.com", [busy("16:00", "17:00")]],
+      ]),
+    });
+    expect(segs(t)).toEqual(["10:00-13:00 4", "13:00-16:00 5", "16:00-17:00 4", "17:00-20:00 5"]);
+  });
+
+  it("returns the range as searched, for the strip's edges", () => {
+    const [t] = timelines();
+    expect(t.start).toEqual(busy("10:00", "20:00").start);
+    expect(t.end).toEqual(busy("10:00", "20:00").end);
+    expect(t.day.toISOString().slice(0, 10)).toBe("2026-12-12");
+  });
+
+  it("merges stretches where the count doesn't change", () => {
+    // Two back-to-back busy blocks for the same person: one zero-count stretch.
+    const [t] = timelines({ busyByEmail: new Map([["a@x.com", [busy("12:00", "13:00"), busy("13:00", "14:00")]]]) });
+    expect(segs(t)).toEqual(["10:00-12:00 1", "12:00-14:00 0", "14:00-20:00 1"]);
+  });
+
+  it("rounds busy edges outwards to the grid, matching the windows", () => {
+    const [t] = timelines({ busyByEmail: new Map([["a@x.com", [busy("12:10", "12:50")]]]) });
+    expect(segs(t)).toEqual(["10:00-12:00 1", "12:00-13:00 0", "13:00-20:00 1"]);
+  });
+
+  it("counts only free people: tentative, invited and unreadable are left out", () => {
+    const [t] = timelines({
+      participants: [connected("a@x.com"), connected("b@x.com"), invited("c@x.com"), connected("d@x.com")],
+      busyByEmail: new Map([["b@x.com", [busy("12:00", "13:00", true)]]]),
+      errorByEmail: new Map([["d@x.com", true]]),
+    });
+    expect(segs(t)).toEqual(["10:00-12:00 2", "12:00-13:00 1", "13:00-20:00 2"]);
+  });
+
+  it("starts the segments at now, while keeping the range's own start", () => {
+    const [t] = timelines({ now: new Date("2026-12-12T11:05:00Z") });
+    expect(segs(t)).toEqual(["11:15-20:00 1"]);
+    expect(hhmm(t.start)).toBe("10:00");
+  });
+
+  it("still returns a range that has fully passed, with no segments", () => {
+    const [t] = timelines({ now: new Date("2026-12-12T21:00:00Z") });
+    expect(t.segments).toEqual([]);
+  });
+
+  it("returns a range even when nobody is free in it at all", () => {
+    const [t] = timelines({ busyByEmail: new Map([["a@x.com", [busy("00:00", "23:59")]]]) });
+    expect(segs(t)).toEqual(["10:00-20:00 0"]);
+  });
+
+  it("returns one timeline per range, so a day with two ranges gets two strips", () => {
+    const t = timelines({ filters: { sat: [["09:00", "12:00"], ["18:00", "22:00"]] } as WeeklyHours });
+    expect(t.map(segs)).toEqual([["09:00-12:00 1"], ["18:00-22:00 1"]]);
+  });
 });
