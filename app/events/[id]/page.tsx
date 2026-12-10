@@ -4,11 +4,12 @@ import EventResults from "../../../components/EventResults";
 import JoinPrompt from "../../../components/JoinPrompt";
 import BackButton from "../../../components/BackButton";
 import { currentUser } from "../../../lib/session";
+import { availabilityView } from "../../../lib/availabilityView";
 
 export default async function EventPage(
   props: {
     params: Promise<{ id: string }>;
-    searchParams: Promise<{ justCreated?: string }>;
+    searchParams: Promise<{ justCreated?: string; view?: string }>;
   }
 ) {
   const searchParams = await props.searchParams;
@@ -76,6 +77,8 @@ export default async function EventPage(
             writeCalendarProvider={writeCalendarProvider}
             organizerName={event.creator.name ?? "The organizer"}
             writeError={event.writeError}
+            view={availabilityView(searchParams?.view)}
+            durationMin={event.durationMin}
           />
         )}
       </div>

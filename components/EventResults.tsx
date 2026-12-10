@@ -14,6 +14,8 @@ import type { ParticipantAvailability } from "../lib/availabilitySlots";
 import SaveIndicator from "./SaveIndicator";
 import Caret from "./Caret";
 import RankMenu from "./RankMenu";
+import WindowResults from "./WindowResults";
+import type { AvailabilityView } from "../lib/availabilityView";
 import { ordinal } from "../lib/ordinal";
 
 // ParticipantAvailability is imported, not redeclared (#30). The availability
@@ -79,6 +81,8 @@ export default function EventResults({
   writeCalendarProvider,
   organizerName,
   writeError,
+  view,
+  durationMin,
 }: {
   eventId: string;
   isCreator: boolean;
@@ -90,6 +94,14 @@ export default function EventResults({
   writeCalendarProvider: string | null;
   organizerName: string;
   writeError: string | null;
+  /**
+   * Which results page to show while searching -- the app-wide switch in
+   * lib/availabilityView. "windows" hands the searching state to
+   * WindowResults; everything else here (confirmed, cancelled, cancelling the
+   * search) is shared by both pages.
+   */
+  view: AvailabilityView;
+  durationMin: number;
 }) {
   const router = useRouter();
   const [status, setStatus] = useState(initialStatus);
@@ -136,7 +148,9 @@ export default function EventResults({
   );
 
   useEffect(() => {
-    if (status !== "SEARCHING") return;
+    // WindowResults makes its own availability request. Doing this one too
+    // would read everyone's calendars twice for a list nobody can see.
+    if (status !== "SEARCHING" || view === "windows") return;
     setLoading(true);
     fetchJson<{ slots: Slot[]; minAttendees: number | null; totalParticipants: number }>(
       `/api/events/${eventId}/availability`
@@ -146,7 +160,7 @@ export default function EventResults({
       // here so a dropped request isn't an unhandled rejection.
       .catch(() => {})
       .finally(() => setLoading(false));
-  }, [eventId, status]);
+  }, [eventId, status, view]);
 
   // Bumped at the start of every ballot save. A vote fetch remembers the
   // value it started with, and its answer is thrown away if the value has
@@ -188,10 +202,10 @@ export default function EventResults({
   }
 
   useEffect(() => {
-    if (status !== "SEARCHING" || !votingEnabled) return;
+    if (status !== "SEARCHING" || !votingEnabled || view === "windows") return;
     refreshVotes();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eventId, status, votingEnabled]);
+  }, [eventId, status, votingEnabled, view]);
 
   // Other people's votes. Without this the page only learned about them on
   // reload: two people voting side by side each saw only their own ballot.
@@ -201,7 +215,7 @@ export default function EventResults({
     () => {
       if (savesInFlight.current === 0) refreshVotes();
     },
-    { intervalMs: 30_000, enabled: status === "SEARCHING" && votingEnabled }
+    { intervalMs: 30_000, enabled: status === "SEARCHING" && votingEnabled && view !== "windows" }
   );
 
   // Every ballot change -- vote, un-vote, re-rank -- goes through here. The
@@ -407,6 +421,27 @@ export default function EventResults({
               {actionLoading === "cancel" ? "Cancelling…" : "Cancel event"}
             </button>
           </div>
+        )}
+      </div>
+    );
+  }
+
+  if (view === "windows") {
+    return (
+      <div>
+        <WindowResults
+          eventId={eventId}
+          isCreator={isCreator}
+          votingEnabled={votingEnabled}
+          votingMode={votingMode}
+          durationMin={durationMin}
+          timeFormat={timeFormat}
+          changeTimeFormat={changeTimeFormat}
+        />
+        {isCreator && (
+          <button onClick={handleCancel} disabled={actionLoading !== null} className="mt-6 text-sm text-ink/40 hover:text-red-600 disabled:opacity-50">
+            {actionLoading === "cancel" ? "Cancelling…" : "Cancel this search"}
+          </button>
         )}
       </div>
     );
