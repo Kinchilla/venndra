@@ -110,6 +110,11 @@ export async function PUT(req: NextRequest, props: { params: Promise<{ id: strin
           eventId: event.id,
           participantId: myParticipant.id,
           slotStart: new Date(slotStart),
+          // A pick is still one slot, so its range is one event long -- the
+          // same rule the add_vote_slot_end migration backfilled with. Written
+          // now so no vote saved from here on needs the contract migration's
+          // repeat backfill. See EventVote.slotEnd in schema.prisma.
+          slotEnd: new Date(new Date(slotStart).getTime() + event.durationMin * 60_000),
           rank: index + 1,
         },
       })

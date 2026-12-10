@@ -376,6 +376,23 @@ model EventVote {
   participant   EventParticipant @relation(fields: [participantId], references: [id], onDelete: Cascade)
 
   slotStart DateTime
+  // Where the voted range ends. Groundwork for availability windows
+  // (lib/availabilityWindows.ts): a window is recalculated from live
+  // calendars, so a vote records the range the voter saw and
+  // lib/voteMatching.ts works out which current window it lands in.
+  //
+  // Optional for now, as the EXPAND half of expand-then-contract. The
+  // migration that added it filled it in as slotStart + Event.durationMin
+  // for every existing vote -- exactly the slot each one was cast for --
+  // and the ballot route writes it the same way. Code still running from
+  // before that deploy writes votes without it, so the CONTRACT migration
+  // (shipped with the windows UI) must repeat that backfill before making
+  // it required, and is also where the unique key below becomes
+  // [participantId, slotStart, slotEnd]: two windows can start at the same
+  // moment ("everyone 1-4pm" and "without Eli 1-8pm"), and the current key
+  // would stop anyone voting for both. Until windows ship, every vote is
+  // still one slot per start, so the current key is still true.
+  slotEnd   DateTime?
   rank      Int // 1 = first choice, 2 = second choice, etc.
 
   createdAt DateTime @default(now())
