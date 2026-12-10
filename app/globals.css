@@ -8,7 +8,8 @@
   --paper: #faf7f2;
   --ink: #231f20;
   --amber: #e8963a;
-  --teal: #2b5f5c;
+  /* Navy since the Jul 2026 logo redesign; keep in step with tailwind.config.ts */
+  --teal: #264b5d;
   --line: #e4ddd0;
 }
 
