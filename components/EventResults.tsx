@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useClientValue } from "../hooks/useClientValue";
 import { useSaveState, type SaveState } from "../hooks/useSaveState";
 import { useTimeFormat } from "../hooks/useTimeFormat";
+import { useRefreshWhileVisible } from "../hooks/useRefreshWhileVisible";
 import { formatDate, formatTime, type TimeFormat } from "../lib/timeFormat";
 import { buttonClass } from "../lib/buttonStyles";
 import { displayName } from "../lib/displayName";
@@ -147,7 +148,21 @@ export default function EventResults({
       .finally(() => setLoading(false));
   }, [eventId, status]);
 
+  // Bumped at the start of every ballot save. A vote fetch remembers the
+  // value it started with, and its answer is thrown away if the value has
+  // moved on: that answer describes the ballot from BEFORE the click, and
+  // applying it would briefly undo the click on screen until the save's own
+  // refresh corrected it. Mattered little while votes were only fetched at
+  // load and after saves; matters now that a 30-second refresh can be in
+  // flight at any moment.
+  const ballotEdits = useRef(0);
+  // Saves still waiting on the server. Background refreshes skip while any
+  // are, for the same reason: until the PUT lands, the server's answer is
+  // the old ballot.
+  const savesInFlight = useRef(0);
+
   function refreshVotes() {
+    const startedAt = ballotEdits.current;
     fetchJson<{
       tally?: { slotStart: string; voteCount: number; score: number; voters?: TallyEntry["voters"] }[];
       voteTopX?: number;
@@ -155,6 +170,7 @@ export default function EventResults({
       myVotes?: { slotStart: string; rank: number }[];
     }>(`/api/events/${eventId}/votes`)
       .then((d) => {
+        if (ballotEdits.current !== startedAt) return; // superseded by a newer ballot
         const map = new Map<string, TallyEntry>();
         for (const t of d.tally ?? []) map.set(t.slotStart, { voteCount: t.voteCount, score: t.score, voters: t.voters ?? [] });
         setTally(map);
@@ -177,6 +193,17 @@ export default function EventResults({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eventId, status, votingEnabled]);
 
+  // Other people's votes. Without this the page only learned about them on
+  // reload: two people voting side by side each saw only their own ballot.
+  // Votes only -- availability reads everyone's calendars and must not run
+  // on a timer. See hooks/useRefreshWhileVisible.
+  useRefreshWhileVisible(
+    () => {
+      if (savesInFlight.current === 0) refreshVotes();
+    },
+    { intervalMs: 30_000, enabled: status === "SEARCHING" && votingEnabled }
+  );
+
   // Every ballot change -- vote, un-vote, re-rank -- goes through here. The
   // PUT replaces the whole ballot and derives rank from array position
   // server-side, so the client only ever has to produce the new ordered list.
@@ -187,13 +214,20 @@ export default function EventResults({
     if (!voteState) return;
     const previous = voteState;
     const attempt = voteSave.start(rowKey);
+    ballotEdits.current += 1;
     setVoteState({ ...voteState, myVotes: nextVotes }); // optimistic
 
-    const res = await fetch(`/api/events/${eventId}/votes`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ picks: nextVotes }),
-    });
+    savesInFlight.current += 1;
+    let res: Response;
+    try {
+      res = await fetch(`/api/events/${eventId}/votes`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ picks: nextVotes }),
+      });
+    } finally {
+      savesInFlight.current -= 1;
+    }
 
     if (!res.ok) {
       setVoteState(previous); // revert
