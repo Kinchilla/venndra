@@ -118,7 +118,9 @@ export default function EventResults({
   const [expandedStart, setExpandedStart] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [justConfirmed, setJustConfirmed] = useState<Slot | null>(null);
+  // Only start and end are ever read, so either page can set it: a slot, or
+  // the range picked from a window in WindowResults.
+  const [justConfirmed, setJustConfirmed] = useState<{ start: string; end: string } | null>(null);
   const [actionLoading, setActionLoading] = useState<"cancel" | "reopen" | null>(null);
 
   // Hooks must run unconditionally, so this is computed here even though
@@ -330,7 +332,7 @@ export default function EventResults({
     setExpandedStart((prev) => (prev === slotStart ? null : slotStart));
   }
 
-  async function handleConfirm(slot: Slot) {
+  async function handleConfirm(slot: { start: string; end: string }) {
     setConfirming(true);
     setError(null);
     const res = await fetch(`/api/events/${eventId}/confirm`, {
@@ -437,6 +439,9 @@ export default function EventResults({
           durationMin={durationMin}
           timeFormat={timeFormat}
           changeTimeFormat={changeTimeFormat}
+          confirming={confirming}
+          confirmError={error}
+          onConfirm={handleConfirm}
         />
         {isCreator && (
           <button onClick={handleCancel} disabled={actionLoading !== null} className="mt-6 text-sm text-ink/40 hover:text-red-600 disabled:opacity-50">

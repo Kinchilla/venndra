@@ -811,9 +811,9 @@ export default function NewEventForm({ initialDefaultFilters }: { initialDefault
           <Toggle
             checked={useThreshold}
             onChange={setUseThreshold}
-            aria-label="Only show slots with a minimum number of people free"
+            aria-label="Only show times when a minimum number of people are free"
           />
-          <span className="text-ink/70">Only show slots with at least</span>
+          <span className="text-ink/70">Only show times when at least</span>
           <input
             type="number"
             min={1}
@@ -832,7 +832,7 @@ export default function NewEventForm({ initialDefaultFilters }: { initialDefault
             disabled={!useThreshold}
             className="w-16 rounded-lg border border-line px-2 py-1 disabled:opacity-40"
           />
-          <span className="text-ink/70">{minAttendeesField.numericValue === 1 ? "person" : "people"} free</span>
+          <span className="text-ink/70">{minAttendeesField.numericValue === 1 ? "person is" : "people are"} free</span>
         </div>
 
         <div>

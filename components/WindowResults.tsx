@@ -8,6 +8,7 @@ import { displayName } from "../lib/displayName";
 import { apiErrorMessage, fetchJson } from "../lib/apiError";
 import { matchVotesToWindows, type VoteMatch, type WindowTally } from "../lib/voteMatching";
 import { ordinal } from "../lib/ordinal";
+import { buttonClass } from "../lib/buttonStyles";
 import SaveIndicator from "./SaveIndicator";
 import RankMenu from "./RankMenu";
 
@@ -23,9 +24,10 @@ import RankMenu from "./RankMenu";
  * confirmed and cancelled states, and cancelling the search. This component
  * owns only the searching state.
  *
- * Not here yet: confirming a time. The organiser picks a window and then a
- * start inside it -- the next build step. Until then, confirm from the slot
- * page (AVAILABILITY_VIEW=slots).
+ * Confirming: the organiser opens a window and picks a start inside it, in
+ * 15-minute steps (LockInPicker). The request itself, and the confirmed
+ * state afterwards, belong to EventResults -- the same code the slot page
+ * confirms through.
  */
 
 // Wire shapes: the routes JSON-encode every Date as an ISO string. Declared
@@ -127,12 +129,21 @@ function shade(free: number, max: number): string {
  * fits. Shown as headings, like the slot page's "2/3 FREE", so the order
  * explains itself.
  */
-function tierOf(d: { everyoneMs: number; bestFree: number; windowIdx: number[] }, maxFree = 0) {
+function tierOf(d: { everyoneMs: number; bestFree: number; windowIdx: number[] }, maxFree = 0, minAttendees: number | null = null) {
   // `dot` matches the strip's shading for that headcount, so a heading's
   // colour and its cards' strips agree at a glance.
   if (d.everyoneMs > 0) return { rank: 0, label: "Everyone free", dot: "#E8963A" };
-  if (d.windowIdx.length === 0) return { rank: Number.MAX_SAFE_INTEGER, label: "No one free", dot: "#E4DDD0" };
+  if (d.windowIdx.length === 0) return { rank: Number.MAX_SAFE_INTEGER, label: noWindowLabel(minAttendees), dot: "#E4DDD0" };
   return { rank: 1_000 - d.bestFree, label: `${d.bestFree} of ${maxFree} free`, dot: "rgba(38, 75, 93, 0.45)" };
+}
+
+/**
+ * A day with no windows. With a minimum headcount set, windows below it are
+ * dropped, so "no windows" can mean "some people are free, just not enough"
+ * -- and "No one free" would be wrong. The strip still shows how many were.
+ */
+function noWindowLabel(minAttendees: number | null): string {
+  return minAttendees ? `Fewer than ${minAttendees} free` : "No one free";
 }
 
 export default function WindowResults({
@@ -143,6 +154,9 @@ export default function WindowResults({
   durationMin,
   timeFormat,
   changeTimeFormat,
+  confirming,
+  confirmError,
+  onConfirm,
 }: {
   eventId: string;
   isCreator: boolean;
@@ -152,6 +166,10 @@ export default function WindowResults({
   durationMin: number;
   timeFormat: TimeFormat;
   changeTimeFormat: (f: TimeFormat) => void;
+  /** EventResults' confirm request state, shared with the slot page. */
+  confirming: boolean;
+  confirmError: string | null;
+  onConfirm: (range: Range) => void;
 }) {
   const [data, setData] = useState<{
     windows: WireWindow[];
@@ -487,9 +505,10 @@ export default function WindowResults({
 
       <div className="grid gap-3">
         {days.map((d, di) => {
-          const tier = tierOf(d, maxFree);
-          const newTier = sortMode === "most" && (di === 0 || tierOf(days[di - 1], maxFree).label !== tier.label);
-          const tierSize = days.filter((x) => tierOf(x, maxFree).label === tier.label).length;
+          const min = data?.minAttendees ?? null;
+          const tier = tierOf(d, maxFree, min);
+          const newTier = sortMode === "most" && (di === 0 || tierOf(days[di - 1], maxFree, min).label !== tier.label);
+          const tierSize = days.filter((x) => tierOf(x, maxFree, min).label === tier.label).length;
           return (
           <div key={d.day} className={newTier && di > 0 ? "mt-6" : ""}>
           {/* A section heading, not a label: sans (the day titles are serif),
@@ -513,7 +532,7 @@ export default function WindowResults({
                   ? "Everyone free"
                   : d.windowIdx.length > 0
                     ? `${d.bestFree} of ${maxFree} free`
-                    : "No one free"}
+                    : noWindowLabel(data?.minAttendees ?? null)}
               </span>
             </div>
 
@@ -534,7 +553,12 @@ export default function WindowResults({
                   onSelect={(k) => setSelected((prev) => (prev === k ? null : k))}
                   renderPanel={(i) => (
                     <WindowPanel
+                      key={keyOf(windows[i])}
                       w={windows[i]}
+                      durationMin={durationMin}
+                      confirming={confirming}
+                      confirmError={confirmError}
+                      onConfirm={onConfirm}
                       tally={tallies[i]}
                       timeFormat={timeFormat}
                       votingEnabled={votingEnabled}
@@ -721,6 +745,10 @@ function RangeStrip({
 
 function WindowPanel({
   w,
+  durationMin,
+  confirming,
+  confirmError,
+  onConfirm,
   tally,
   timeFormat,
   votingEnabled,
@@ -736,6 +764,10 @@ function WindowPanel({
   onSetRank,
 }: {
   w: WireWindow;
+  durationMin: number;
+  confirming: boolean;
+  confirmError: string | null;
+  onConfirm: (range: Range) => void;
   tally: WindowTally | undefined;
   timeFormat: TimeFormat;
   votingEnabled: boolean;
@@ -771,7 +803,9 @@ function WindowPanel({
           <span className="ml-2 font-normal text-ink/50">{scoreLabel(tally.score, votingMode)}</span>
         )}
       </p>
-      <p className="mt-0.5 text-xs text-ink/50">Pick any start inside this window when you lock it in.</p>
+      {!isCreator && (
+        <p className="mt-0.5 text-xs text-ink/50">The organizer picks the exact start inside this window when they lock it in.</p>
+      )}
 
       <ul className="mt-3 grid gap-1.5">
         {people.map(({ p, status, conflicts }) => {
@@ -827,7 +861,94 @@ function WindowPanel({
         {!votingEnabled && !isCreator && <p className="text-sm text-ink/50">Only the organizer can lock in a time.</p>}
         {votingEnabled && <SaveIndicator state={saveState} id={keyOf(w)} />}
       </div>
+
+      {isCreator && (
+        <LockInPicker
+          w={w}
+          durationMin={durationMin}
+          timeFormat={timeFormat}
+          confirming={confirming}
+          error={confirmError}
+          onConfirm={onConfirm}
+        />
+      )}
     </div>
+    </div>
+  );
+}
+
+const STEP_MS = 15 * 60_000;
+
+/**
+ * The organiser's half of a window: pick the exact start, then lock it in.
+ *
+ * Starts are offered every 15 minutes from the window's start to the last
+ * one that still fits the event -- the same quarter-hour grid the windows
+ * are built on, so every option is one where the window's whole group can
+ * come. Defaults to the earliest. A window exactly one event long has one
+ * start, so it shows that instead of a one-item menu.
+ *
+ * A native <select>: a plain list of times is what it's good at, and it
+ * gets the platform's own picker on phones. (RankMenu is custom for reasons
+ * specific to reordering a ballot that don't apply here.)
+ *
+ * The panel is keyed by window, so opening another window starts the choice
+ * afresh rather than carrying over a start that may not fit it.
+ */
+function LockInPicker({
+  w,
+  durationMin,
+  timeFormat,
+  confirming,
+  error,
+  onConfirm,
+}: {
+  w: WireWindow;
+  durationMin: number;
+  timeFormat: TimeFormat;
+  confirming: boolean;
+  error: string | null;
+  onConfirm: (range: Range) => void;
+}) {
+  const durationMs = durationMin * 60_000;
+  const starts: string[] = [];
+  for (let t = ms(w.start); t + durationMs <= ms(w.end); t += STEP_MS) starts.push(new Date(t).toISOString());
+  const [start, setStart] = useState(starts[0]);
+  if (!start) return null; // a window shorter than the event can't exist, but nothing to offer if it did
+  const end = new Date(ms(start) + durationMs).toISOString();
+
+  return (
+    <div className="mt-4 border-t border-line pt-3.5">
+      <p className="text-sm font-medium text-ink/80">Lock in a time</p>
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+        {starts.length > 1 ? (
+          <label className="flex items-center gap-2 text-ink/70">
+            Start at
+            <select
+              value={start}
+              onChange={(e) => setStart(e.target.value)}
+              className="rounded-full border border-line bg-white px-3 py-1.5 text-sm text-ink focus:border-teal"
+            >
+              {starts.map((s) => (
+                <option key={s} value={s}>
+                  {formatTime(s, timeFormat)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <span className="text-ink/70">Starts at {formatTime(start, timeFormat)}</span>
+        )}
+        <span className="text-ink/50">
+          → {rangeLabel({ start, end }, timeFormat)}
+        </span>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <button onClick={() => onConfirm({ start, end })} disabled={confirming} className={buttonClass({ variant: "primary" })}>
+          {confirming ? "Locking in…" : `Lock in ${formatTime(start, timeFormat)}`}
+        </button>
+        {error && <span className="text-sm text-red-600">{error}</span>}
+      </div>
     </div>
   );
 }

@@ -4,6 +4,7 @@ import EventResults from "../../../components/EventResults";
 import JoinPrompt from "../../../components/JoinPrompt";
 import BackButton from "../../../components/BackButton";
 import { currentUser } from "../../../lib/session";
+import Link from "next/link";
 import { availabilityView } from "../../../lib/availabilityView";
 
 export default async function EventPage(
@@ -61,6 +62,32 @@ export default async function EventPage(
       <p className="mt-1 text-sm text-ink/50">
         {event.durationMin >= 60 ? `${event.durationMin / 60} hr` : `${event.durationMin} min`} · {event.participants.length} invited
       </p>
+
+      {/* Development only: switch results pages without editing the address.
+          The link keeps any other query parameters (justCreated) -- a second
+          "?" typed by hand silently turned `view` into part of their value.
+          Never rendered in production, where AVAILABILITY_VIEW decides. */}
+      {process.env.NODE_ENV !== "production" && event.status === "SEARCHING" && !needsToJoin && (
+        <p className="mt-4 flex items-center gap-2 text-xs text-ink/40">
+          <span>Dev view:</span>
+          {(["slots", "windows"] as const).map((v) => {
+            const current = availabilityView(searchParams?.view) === v;
+            const query = new URLSearchParams(
+              Object.entries(searchParams ?? {}).filter((e): e is [string, string] => typeof e[1] === "string")
+            );
+            query.set("view", v);
+            return current ? (
+              <span key={v} className="rounded-full bg-teal px-2 py-0.5 text-white">
+                {v}
+              </span>
+            ) : (
+              <Link key={v} href={`/events/${event.id}?${query}`} className="rounded-full border border-line px-2 py-0.5 hover:border-teal">
+                {v}
+              </Link>
+            );
+          })}
+        </p>
+      )}
 
       <div className="mt-8">
         {needsToJoin ? (
