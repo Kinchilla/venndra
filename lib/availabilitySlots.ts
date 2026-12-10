@@ -132,6 +132,62 @@ export function searchDays(
 }
 
 /**
+ * Every stretch of real time the search covers: one entry per open
+ * time-of-day range on each searched day, converted to UTC instants through
+ * the creator's timezone. In day order, then in the order the filter lists
+ * them.
+ *
+ * Split out of buildSlots so that buildWindows (lib/availabilityWindows.ts)
+ * searches exactly the same time as the slot grid does. They are one answer to
+ * one question: which instants did the organiser ask us to look at? Two copies
+ * of this would be two chances to disagree about the default hours or a day
+ * key, which is the #49 bug's shape again.
+ */
+export function searchRanges(params: {
+  creatorTimezone: string;
+  filters: WeeklyHours;
+  searchStart: Date;
+  searchEnd: Date;
+}): { day: Date; start: Date; end: Date }[] {
+  const { creatorTimezone, filters, searchStart, searchEnd } = params;
+
+  // No day/time filters set at all means "any day, any time" -- default to
+  // a sensible 8am-10pm window every day rather than literally 24/7.
+  const hasAnyFilter = Object.values(filters ?? {}).some((w) => w.length > 0);
+  const effectiveFilters: WeeklyHours = hasAnyFilter
+    ? filters
+    : Object.fromEntries(DAY_KEYS.map((d) => [d, [["08:00", "22:00"]] as [string, string][]]));
+
+  const ranges: { day: Date; start: Date; end: Date }[] = [];
+
+  // Which calendar days this covers, to the person who picked them. Derived by
+  // searchDays above, not here, so the busy-interval fetch in lib/availability
+  // cannot disagree with the ranges this produces -- see the note there.
+  const { days } = searchDays(searchStart, searchEnd, creatorTimezone);
+
+  for (const day of days) {
+    // getUTCDay, not getDay: `day` is a noon-UTC anchor standing for a date in
+    // the creator's timezone, so its UTC fields are the ones that mean
+    // anything. getDay would put the server back into the answer.
+    const dayKey = DAY_KEYS[day.getUTCDay()];
+    const windows = effectiveFilters[dayKey] ?? [];
+    const dayLabel = day.toISOString().slice(0, 10);
+
+    for (const [startStr, endStr] of windows) {
+      const [sh, sm] = startStr.split(":").map(Number);
+      const [eh, em] = endStr.split(":").map(Number);
+      ranges.push({
+        day,
+        start: fromZonedTime(`${dayLabel}T${pad(sh)}:${pad(sm)}:00`, creatorTimezone),
+        end: fromZonedTime(`${dayLabel}T${pad(eh)}:${pad(em)}:00`, creatorTimezone),
+      });
+    }
+  }
+
+  return ranges;
+}
+
+/**
  * Candidate meeting slots, with each participant's status in each.
  *
  * `now` is a parameter rather than a `new Date()` call for the same reason
@@ -167,65 +223,41 @@ export function buildSlots(params: {
 
   const connected = participants.filter((p) => p.status === "CONNECTED" && p.userId);
 
-  // No day/time filters set at all means "any day, any time" -- default to
-  // a sensible 8am-10pm window every day rather than literally 24/7.
-  const hasAnyFilter = Object.values(filters ?? {}).some((w) => w.length > 0);
-  const effectiveFilters: WeeklyHours = hasAnyFilter
-    ? filters
-    : Object.fromEntries(DAY_KEYS.map((d) => [d, [["08:00", "22:00"]] as [string, string][]]));
-
   const slots: Slot[] = [];
   const stepMin = 30; // slot granularity, independent of meeting duration
 
-  // Which calendar days this covers, to the person who picked them. Derived by
-  // searchDays above, not here, so the busy-interval fetch in lib/availability
-  // cannot disagree with the slots this produces -- see the note there.
-  const { days } = searchDays(searchStart, searchEnd, creatorTimezone);
+  for (const range of searchRanges({ creatorTimezone, filters, searchStart, searchEnd })) {
+    let cursor = range.start;
+    const windowEndUtc = range.end;
 
-  for (const day of days) {
-    // getUTCDay, not getDay: `day` is a noon-UTC anchor standing for a date in
-    // the creator's timezone, so its UTC fields are the ones that mean
-    // anything. getDay would put the server back into the answer.
-    const dayKey = DAY_KEYS[day.getUTCDay()];
-    const windows = effectiveFilters[dayKey] ?? [];
+    while (addMinutes(cursor, durationMin) <= windowEndUtc) {
+      const slotStart = cursor;
+      const slotEnd = addMinutes(cursor, durationMin);
 
-    for (const [startStr, endStr] of windows) {
-      const [sh, sm] = startStr.split(":").map(Number);
-      const [eh, em] = endStr.split(":").map(Number);
-      const dayLabel = day.toISOString().slice(0, 10);
+      if (slotStart >= now) {
+        const participantStatuses: ParticipantAvailability[] = participants.map((p) => {
+          if (p.status === "INVITED" || !p.userId) return { email: p.email, name: null, status: "unknown" };
+          if (errorByEmail.get(p.email)) return { email: p.email, name: p.name, status: "error" };
 
-      let cursor = fromZonedTime(`${dayLabel}T${pad(sh)}:${pad(sm)}:00`, creatorTimezone);
-      const windowEndUtc = fromZonedTime(`${dayLabel}T${pad(eh)}:${pad(em)}:00`, creatorTimezone);
+          const busy = busyByEmail.get(p.email) ?? [];
+          const conflicts = busy.filter((b) => overlaps(slotStart, slotEnd, b));
+          if (conflicts.some((c) => !c.tentative)) return { email: p.email, name: p.name, status: "busy" };
+          if (conflicts.some((c) => c.tentative)) return { email: p.email, name: p.name, status: "tentative" };
+          return { email: p.email, name: p.name, status: "free" };
+        });
 
-      while (addMinutes(cursor, durationMin) <= windowEndUtc) {
-        const slotStart = cursor;
-        const slotEnd = addMinutes(cursor, durationMin);
+        const availableCount = participantStatuses.filter((p) => p.status === "free").length;
 
-        if (slotStart >= now) {
-          const participantStatuses: ParticipantAvailability[] = participants.map((p) => {
-            if (p.status === "INVITED" || !p.userId) return { email: p.email, name: null, status: "unknown" };
-            if (errorByEmail.get(p.email)) return { email: p.email, name: p.name, status: "error" };
-
-            const busy = busyByEmail.get(p.email) ?? [];
-            const conflicts = busy.filter((b) => overlaps(slotStart, slotEnd, b));
-            if (conflicts.some((c) => !c.tentative)) return { email: p.email, name: p.name, status: "busy" };
-            if (conflicts.some((c) => c.tentative)) return { email: p.email, name: p.name, status: "tentative" };
-            return { email: p.email, name: p.name, status: "free" };
-          });
-
-          const availableCount = participantStatuses.filter((p) => p.status === "free").length;
-
-          slots.push({
-            start: slotStart,
-            end: slotEnd,
-            availableCount,
-            totalConnected: connected.length,
-            participants: participantStatuses,
-          });
-        }
-
-        cursor = addMinutes(cursor, stepMin);
+        slots.push({
+          start: slotStart,
+          end: slotEnd,
+          availableCount,
+          totalConnected: connected.length,
+          participants: participantStatuses,
+        });
       }
+
+      cursor = addMinutes(cursor, stepMin);
     }
   }
 
