@@ -446,6 +446,14 @@ export default function WindowResults({
               earliest
             </button>
           </div>
+          {/* How much of the ballot is used, so the limit isn't a surprise.
+              Counts every pick, including ones that no longer fit anywhere:
+              they still take up a vote until removed. */}
+          {votingEnabled && canVote && voteTopX > 0 && (
+            <span className={entries.length >= voteTopX ? "font-medium text-teal" : ""}>
+              {entries.length} of {voteTopX} {voteTopX === 1 ? "vote" : "votes"} used
+            </span>
+          )}
           {votingEnabled && canVote && (
             <div className="flex rounded-full border border-line p-0.5">
               <button
